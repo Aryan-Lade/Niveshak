@@ -10,6 +10,7 @@ Safety Guarantees:
 from __future__ import annotations
 
 import datetime
+import logging
 import os
 import sqlite3
 from pathlib import Path
@@ -21,8 +22,10 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from stock_engine.analytics.lessons import course_outline
-from stock_engine.analytics.market_engine import MarketEngine
+from stock_engine.analytics.live_feed import get_live_market_engine
 from stock_engine.analytics.orderblock_engine import OrderBlockEngine
+
+logger = logging.getLogger(__name__)
 
 from stock_engine.api.schemas import (
     BacktestSummaryResponse,
@@ -59,8 +62,11 @@ from stock_engine.risk.engine import RiskEngine
 from stock_engine.risk.kill_switch import KillSwitch
 
 API_KEY_ENV = os.getenv("API_KEY", "test-api-key")
-DB_PATH = Path("data_store/trading.db")
-NEWS_DB_PATH = Path("data_store/news.db")
+IS_VERCEL = bool(os.getenv("VERCEL"))
+DEFAULT_DB_DIR = Path("/tmp") if IS_VERCEL else Path("data_store")
+DEFAULT_DB_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = Path(os.getenv("DB_PATH", DEFAULT_DB_DIR / "trading.db"))
+NEWS_DB_PATH = Path(os.getenv("NEWS_DB_PATH", DEFAULT_DB_DIR / "news.db"))
 
 app = FastAPI(
     title="Niveshak Stock Intelligence API",
@@ -581,7 +587,7 @@ def serve_legacy_app():
 @app.get("/api/v1/niveshak/snapshot", tags=["Niveshak Flow"])
 def get_niveshak_snapshot(at: Optional[str] = None):
     """Returns the market session snapshot for all 207 F&O stocks, breadth, sectors, and boards."""
-    engine = MarketEngine()
+    engine = get_live_market_engine()
     try:
         return engine.snapshot(at=at)
     except ValueError as e:
@@ -591,7 +597,7 @@ def get_niveshak_snapshot(at: Optional[str] = None):
 @app.get("/api/v1/niveshak/stocks/{symbol:path}", tags=["Niveshak Flow"])
 def get_niveshak_stock_detail(symbol: str, at: Optional[str] = None):
     """Returns 5m and daily candles, SMC levels, and strength breakdown for a symbol."""
-    engine = MarketEngine()
+    engine = get_live_market_engine()
     try:
         detail = engine.stock(symbol, at=at)
     except ValueError as e:
