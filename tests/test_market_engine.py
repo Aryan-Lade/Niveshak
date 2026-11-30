@@ -30,9 +30,12 @@ def engine():
 
 def test_session_clock_open_closed_and_weekend():
     mid = me.resolve_session(_at(12, 13, 37))
-    assert (mid.state, mid.session_date.day, mid.live_minute) == ("open", 12, 262)
+    assert (mid.state, mid.session_date.day, mid.live_minute) == ("open", 12, 247)
 
-    first_minute = me.resolve_session(_at(12, 9, 15))
+    before_open = me.resolve_session(_at(12, 9, 20))
+    assert (before_open.state, before_open.session_date.day) == ("pre_open", 11)
+
+    first_minute = me.resolve_session(_at(12, 9, 30))
     assert first_minute.state == "open" and first_minute.live_minute == 1
 
     after_close = me.resolve_session(_at(12, 15, 30))
@@ -49,9 +52,9 @@ def test_session_clock_open_closed_and_weekend():
 
 
 def test_time_labels_round_trip():
-    assert me.minute_to_label(0) == "09:15"
-    assert me.minute_to_label(375) == "15:30"
-    assert me.label_to_minute("11:30") == 135
+    assert me.minute_to_label(0) == "09:30"
+    assert me.minute_to_label(360) == "15:30"
+    assert me.label_to_minute("11:30") == 120
     with pytest.raises(ValueError):
         me.label_to_minute("half past ten")
     with pytest.raises(ValueError):
@@ -199,7 +202,7 @@ def test_different_days_differ():
 
 
 def test_early_session_is_flagged_as_settling():
-    snap = me.MarketEngine(clock=lambda: _at(12, 9, 20)).snapshot()
+    snap = me.MarketEngine(clock=lambda: _at(12, 9, 35)).snapshot()
     assert snap["meta"]["settling"] is True
     assert len(snap["stocks"][0]["spark"]) == 2  # open + one bar
 
@@ -210,7 +213,7 @@ def test_stock_detail(engine):
     detail = engine.stock("m&m")
     assert detail["symbol"] == "M&M"
     intraday, daily = detail["candles"]["intraday"], detail["candles"]["daily"]
-    assert len(intraday) == 53 and intraday[0]["time"] == "09:15"
+    assert len(intraday) == 50 and intraday[0]["time"] == "09:30"
     for c in intraday + daily:
         assert c["low"] <= min(c["open"], c["close"]) <= max(c["open"], c["close"]) <= c["high"]
     assert len(daily) == 61 and daily[-1]["time"] == "2026-11-12"
@@ -283,3 +286,64 @@ def test_rebalance_plan_route_reads_positions(client, monkeypatch):
     assert resp.status_code == 200, resp.text
     tickers = {order["ticker"] for order in resp.json()["orders"]}
     assert "TCS.NS" in tickers  # the held position is sold down to its zero target
+
+
+# ---------------------------------------------------------------- live feed
+
+def test_live_feed_builds_session_from_real_shaped_frames(monkeypatch):
+    import pandas as pd
+    from stock_engine.analytics import live_feed as lf
+
+    lf.clear_live_cache()
+    day_dates = pd.date_range("2026-11-10", "2026-11-12", freq="B")
+    intra_times = pd.date_range("2026-11-12 09:30", "2026-11-12 15:25", freq="5min", tz=me.IST)
+
+    cols_daily = {}
+    cols_intra = {}
+    for sym in ("RELIANCE.NS", "TCS.NS"):
+        cols_daily[(sym, "Open")] = [100.0, 102.0, 104.0]
+        cols_daily[(sym, "High")] = [103.0, 105.0, 107.0]
+        cols_daily[(sym, "Low")] = [99.0, 101.0, 103.0]
+        cols_daily[(sym, "Close")] = [102.0, 104.0, 106.0]
+        cols_daily[(sym, "Volume")] = [1_000_000, 1_100_000, 1_200_000]
+
+        n_bars = len(intra_times)
+        closes = np.linspace(104.5, 106.0, n_bars)
+        cols_intra[(sym, "Open")] = np.concatenate([[104.2], closes[:-1]])
+        cols_intra[(sym, "High")] = closes + 0.4
+        cols_intra[(sym, "Low")] = closes - 0.3
+        cols_intra[(sym, "Close")] = closes
+        cols_intra[(sym, "Volume")] = np.full(n_bars, 25_000.0)
+
+    daily_df = pd.DataFrame(cols_daily, index=day_dates)
+    daily_df.columns = pd.MultiIndex.from_tuples(daily_df.columns)
+    intra_df = pd.DataFrame(cols_intra, index=intra_times)
+    intra_df.columns = pd.MultiIndex.from_tuples(intra_df.columns)
+
+    monkeypatch.setattr(lf, "_download_yfinance_frames", lambda: (daily_df, intra_df))
+    monkeypatch.delenv("NIVESHAK_DATA_MODE", raising=False)
+
+    engine = lf.get_live_market_engine(clock=lambda: _at(12, 13, 37))
+    snap = engine.snapshot()
+    assert snap["meta"]["data_mode"] == "live"
+    assert snap["meta"]["open_minute"] == 570
+    assert snap["meta"]["session_minutes"] == 360
+    assert snap["meta"]["oi_source"] == "volume_flow_proxy"
+    rel = next(s for s in snap["stocks"] if s["symbol"] == "RELIANCE")
+    assert rel["prev_close"] == 104.0
+    detail = engine.stock("RELIANCE")
+    assert detail["candles"]["daily"][-1]["time"] == "2026-11-12"
+    lf.clear_live_cache()
+
+
+def test_live_feed_falls_back_gracefully_on_network_error(monkeypatch):
+    from stock_engine.analytics import live_feed as lf
+
+    lf.clear_live_cache()
+    monkeypatch.setattr(lf, "_download_yfinance_frames", lambda: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.delenv("NIVESHAK_DATA_MODE", raising=False)
+
+    engine = lf.get_live_market_engine(clock=lambda: _at(12, 13, 37))
+    snap = engine.snapshot()
+    assert snap["meta"]["data_mode"] == "simulated"
+    lf.clear_live_cache()
