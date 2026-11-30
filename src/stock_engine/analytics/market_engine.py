@@ -34,9 +34,9 @@ import numpy as np
 from stock_engine.analytics.universe import BY_SYMBOL, UNIVERSE
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30), name="IST")
-SESSION_OPEN = dt.time(9, 15)
+SESSION_OPEN = dt.time(9, 30)
 SESSION_CLOSE = dt.time(15, 30)
-SESSION_MINUTES = 375
+SESSION_MINUTES = 360
 BAR_MINUTES = 5
 BARS_PER_SESSION = SESSION_MINUTES // BAR_MINUTES
 
@@ -82,9 +82,8 @@ def resolve_session(now: Optional[dt.datetime] = None) -> SessionClock:
     """
     Map a wall-clock time to the session the terminal should display.
 
-    NSE cash/F&O hours are 09:15-15:30 IST, Monday to Friday. Outside those
-    hours the previous completed session is shown in full. Exchange holidays
-    are not modelled here; plug in the holiday calendar with the live feed.
+    Market hours are 09:30-15:30 IST, Monday to Friday. Outside those hours
+    the previous completed session is shown in full while the website stays open.
     """
     now = (now or dt.datetime.now(tz=IST)).astimezone(IST)
     today = now.date()
@@ -104,7 +103,7 @@ def resolve_session(now: Optional[dt.datetime] = None) -> SessionClock:
 
 
 def minute_to_label(minute: int) -> str:
-    """Session minute (0 = 09:15) to an 'HH:MM' IST label."""
+    """Session minute (0 = 09:30) to an 'HH:MM' IST label."""
     total = SESSION_OPEN.hour * 60 + SESSION_OPEN.minute + int(minute)
     return f"{total // 60:02d}:{total % 60:02d}"
 
@@ -127,7 +126,7 @@ def label_to_minute(label: str) -> int:
 
 @dataclass(frozen=True)
 class SessionData:
-    """Per-minute arrays for one session. Shape (n_stocks, 375) unless noted."""
+    """Per-minute arrays for one session. Shape (n_stocks, 360) unless noted."""
 
     session_date: dt.date
     prev_close: np.ndarray        # (n,)
@@ -140,8 +139,11 @@ class SessionData:
     oi_pct: np.ndarray            # % change in futures open interest since previous close
     minute_rel_volume: np.ndarray  # minute volume / the stock's usual average minute volume
     volume_ratio: np.ndarray      # cumulative volume / usual cumulative volume by that time
-    wick_up_pct: np.ndarray       # (n, 75) extra high per 5-minute bar, %
-    wick_down_pct: np.ndarray     # (n, 75) extra low per 5-minute bar, %
+    wick_up_pct: np.ndarray       # (n, 72) extra high per 5-minute bar, %
+    wick_down_pct: np.ndarray     # (n, 72) extra low per 5-minute bar, %
+    daily_history: Optional[Tuple[List[Dict[str, Any]], ...]] = None
+    actual_session_date: Optional[dt.date] = None
+    oi_source: str = "simulated"
 
 
 def _static_traits() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -386,7 +388,9 @@ class MarketEngine:
         return candles
 
     def _daily_history(self, day: SessionData, i: int, sessions: int = 60) -> List[Dict[str, Any]]:
-        """Simulated daily bars ending at the previous session (whose H/L/C feed the pivots)."""
+        """Daily bars ending at the previous session (live feed bars when available, else simulated)."""
+        if day.daily_history is not None and i < len(day.daily_history) and day.daily_history[i]:
+            return [dict(bar) for bar in day.daily_history[i]]
         rng = np.random.default_rng(zlib.crc32(UNIVERSE[i].symbol.encode()) + day.session_date.toordinal())
         span = day.daily_range_pct[i] / 100.0
         closes = [day.prev_close[i]]
@@ -609,18 +613,21 @@ class MarketEngine:
         share = advancing / max(1, advancing + declining)
         mood = "Broadly higher" if share >= 0.62 else ("Broadly lower" if share <= 0.38 else "Mixed")
 
+        effective_date = day.actual_session_date or session.session_date
         return {
             "meta": {
-                "session_date": session.session_date.isoformat(),
+                "session_date": effective_date.isoformat(),
                 "market_state": session.state,
                 "as_of": minute_to_label(minute),
                 "minute": minute,
                 "live_minute": session.live_minute,
+                "open_minute": SESSION_OPEN.hour * 60 + SESSION_OPEN.minute,
                 "session_minutes": SESSION_MINUTES,
                 "bar_minutes": BAR_MINUTES,
                 "is_replay": minute < session.live_minute,
                 "settling": minute < SETTLE_MINUTES,
                 "data_mode": self._data_mode,
+                "oi_source": day.oi_source,
                 "universe": n,
                 "timezone": "Asia/Kolkata",
                 "generated_at": self._clock().astimezone(IST).isoformat(timespec="seconds"),
@@ -670,16 +677,18 @@ class MarketEngine:
         sector_rank = next(k for k, (_, name) in enumerate(sector_changes, start=1) if name == row["sector"])
         sector_change = float(m["change"][members].mean())
 
-        # Today's developing daily bar on top of the simulated history
+        # Today's developing daily bar on top of the historical daily bars
+        effective_date = day.actual_session_date or session.session_date
         daily = self._daily_history(day, i)
-        daily.append({
-            "time": session.session_date.isoformat(),
-            "open": candles[0]["open"],
-            "high": max(c["high"] for c in candles),
-            "low": min(c["low"] for c in candles),
-            "close": candles[-1]["close"],
-            "volume": sum(c["volume"] for c in candles),
-        })
+        if not daily or daily[-1]["time"] != effective_date.isoformat():
+            daily.append({
+                "time": effective_date.isoformat(),
+                "open": candles[0]["open"],
+                "high": max(c["high"] for c in candles),
+                "low": min(c["low"] for c in candles),
+                "close": candles[-1]["close"],
+                "volume": sum(c["volume"] for c in candles),
+            })
 
         components = {
             "momentum": round(float(m["momentum"][i]), 2),
@@ -700,11 +709,15 @@ class MarketEngine:
             "reading": self._reading(row, levels, sector_change, sector_rank),
             "candles": {"intraday": candles, "daily": daily},
             "meta": {
-                "session_date": session.session_date.isoformat(),
+                "session_date": effective_date.isoformat(),
                 "as_of": minute_to_label(minute),
                 "market_state": session.state,
+                "open_minute": SESSION_OPEN.hour * 60 + SESSION_OPEN.minute,
+                "session_minutes": SESSION_MINUTES,
+                "bar_minutes": BAR_MINUTES,
                 "is_replay": minute < session.live_minute,
                 "data_mode": self._data_mode,
+                "oi_source": day.oi_source,
             },
         })
         return row
