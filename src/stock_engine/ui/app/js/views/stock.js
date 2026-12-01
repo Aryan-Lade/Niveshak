@@ -65,7 +65,7 @@ function body(d) {
     <div class="drawer-price">
       <span class="price price-xl">${num(d.ltp)}</span>
       ${change(d.change_pct)}
-      <span class="sub">as of ${d.meta.as_of}${d.meta.is_replay ? ' (replay)' : ''}${d.meta.data_mode === 'simulated' ? ', simulated' : ''}</span>
+      <span class="sub">as of ${d.meta.as_of}${d.meta.is_replay ? ' (replay)' : ''}${d.meta.data_mode === 'simulated' ? ', simulated' : ', live NSE'}</span>
     </div>
     <div class="drawer-tags">${buildupTag(d)}${scoreMeter(d)}</div>
 

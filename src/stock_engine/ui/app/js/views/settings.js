@@ -67,7 +67,7 @@ export function render(root) {
           </select>
         </label>
         <dl class="plan">
-          <div><dt>Feed</dt><dd>${meta ? (meta.data_mode === 'simulated' ? 'Simulated session, one per calendar date' : 'Live') : 'Not loaded'}</dd></div>
+          <div><dt>Feed</dt><dd>${meta ? (meta.data_mode === 'simulated' ? 'Simulated fallback session' : 'Live NSE market data (09:30–15:30 IST)') : 'Not loaded'}</dd></div>
           <div><dt>Universe</dt><dd>${meta ? `${meta.universe} NSE F&O stocks` : 'Not loaded'}</dd></div>
           <div><dt>Session shown</dt><dd>${meta ? `${meta.session_date}, as of ${meta.as_of} IST` : 'Not loaded'}</dd></div>
         </dl>
