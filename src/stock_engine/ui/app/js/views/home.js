@@ -1,10 +1,10 @@
 // Home: the session at a glance, then your own practice (journal, lessons, community).
 
-import { $, html, setHTML, icon, buildupMark, pct, num, signedInr, longDate, timeAgo } from '../util.js';
+import { $, html, raw, setHTML, icon, buildupMark, pct, num, signedInr, longDate, timeAgo, toast } from '../util.js';
 import { app, on } from '../state.js';
 import { mountHistogram, mountSectorLines, sparkline } from '../charts.js';
-import { change, advDecBar, zoneBand, errorState } from '../components.js';
-import { journal, journalStats, filterPeriod, posts, POST_TAGS, progress, watchlist } from '../local.js';
+import { change, advDecBar, zoneBand, errorState, openModal, closeModal } from '../components.js';
+import { journal, journalStats, filterPeriod, posts, POST_TAGS, progress, watchlist, reviews, REVIEW_FEATURES } from '../local.js';
 import { api } from '../api.js';
 
 export const usesSnapshot = true;
@@ -227,6 +227,101 @@ function communityCard() {
     </section>`;
 }
 
+function starRow(rating) {
+  const filled = '<svg class="star-svg is-on" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="m12 3.2 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.5l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8L12 3.2Z"/></svg>';
+  const empty = '<svg class="star-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m12 3.2 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.5l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8L12 3.2Z"/></svg>';
+  return raw(`<span class="review-stars" role="img" aria-label="${rating} out of 5 stars">${filled.repeat(rating)}${empty.repeat(Math.max(0, 5 - rating))}</span>`);
+}
+
+function reviewsCard() {
+  const list = reviews.all();
+  const { count, avg } = reviews.summary();
+  return html`
+    <section class="card home-reviews" aria-labelledby="reviews-title">
+      <header class="card-head">
+        <div class="reviews-title-row">
+          <h2 id="reviews-title">Trader reviews</h2>
+          <span class="rating-pill">${starRow(Math.round(avg))}<strong>${avg.toFixed(1)}</strong><span class="muted">(${count} reviews)</span></span>
+        </div>
+        <p class="card-note">How NSE F&amp;O traders use Niveshak before 09:30, through the session, and for post-close review.</p>
+        <button class="btn btn-quiet" data-action="write-review">${icon('plus', { size: 15 })}Write a review</button>
+      </header>
+      <ul class="reviews-grid">
+        ${list.map((r) => html`
+          <li class="review-card">
+            <div class="review-top">
+              ${starRow(r.rating)}
+              <span class="chip">${r.feature}</span>
+              ${r.mine ? html`<button class="icon-btn review-del" data-action="delete-review" data-id="${r.id}" aria-label="Delete your review">${icon('trash', { size: 14 })}</button>` : ''}
+            </div>
+            <blockquote class="review-quote">“${r.text}”</blockquote>
+            <footer class="review-author">
+              <span class="avatar" aria-hidden="true">${r.author.charAt(0).toUpperCase()}</span>
+              <div><b>${r.author}</b><span class="sub">${r.role}</span></div>
+            </footer>
+          </li>`)}
+      </ul>
+    </section>`;
+}
+
+function openReviewModal() {
+  openModal(html`
+    <h2>Write a review</h2>
+    <p class="muted">Share how you use Niveshak for your market routine. Saved on this device.</p>
+    <form id="review-form" class="form" novalidate>
+      <fieldset class="field">
+        <legend>Rating</legend>
+        <div class="segmented">
+          ${[5, 4, 3, 2, 1].map((n) => html`<label><input type="radio" name="rating" value="${n}" ${n === 5 ? 'checked' : ''}><span>${n} ★</span></label>`)}
+        </div>
+      </fieldset>
+      <div class="form-row">
+        <label class="field"><span>Your name</span><input name="author" type="text" maxlength="40" value="${app.settings.name || ''}" placeholder="Aarav Mehta" required></label>
+        <label class="field"><span>Style &amp; city <em>optional</em></span><input name="role" type="text" maxlength="50" placeholder="F&O Trader · Mumbai"></label>
+      </div>
+      <label class="field"><span>Favourite feature</span>
+        <select name="feature">${REVIEW_FEATURES.map((f) => html`<option>${f}</option>`)}</select>
+      </label>
+      <label class="field"><span>Your review</span>
+        <textarea name="text" rows="3" maxlength="400" placeholder="What helped your workflow or execution most?" required></textarea>
+      </label>
+      <p class="form-error" id="review-error" role="alert" hidden></p>
+      <div class="form-actions">
+        <button type="button" class="btn btn-quiet" data-action="close-modal">Cancel</button>
+        <button type="submit" class="btn">Publish review</button>
+      </div>
+    </form>`, {
+    onOpen(modal) {
+      const form = $('#review-form', modal);
+      const err = $('#review-error', modal);
+      form.elements.text.focus();
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const data = new FormData(form);
+        const author = String(data.get('author')).trim() || 'Trader';
+        const role = String(data.get('role')).trim() || 'NSE F&O Trader';
+        const text = String(data.get('text')).trim();
+        if (text.length < 10) {
+          err.textContent = 'Please write at least a short sentence (10+ characters).';
+          err.hidden = false;
+          form.elements.text.focus();
+          return;
+        }
+        reviews.add({
+          author,
+          role,
+          rating: Number(data.get('rating')) || 5,
+          feature: String(data.get('feature')),
+          text,
+        });
+        closeModal();
+        toast('Review published');
+        if (app.route.name === 'home') render($('#view'));
+      });
+    },
+  });
+}
+
 // ---------------------------------------------------------------- render
 
 export function render(root) {
@@ -258,6 +353,7 @@ export function render(root) {
         ${sectorsCard(snap)}
         ${communityCard()}
       </div>
+      ${reviewsCard()}
     </div>`);
 
   mountHistogram($('#home-hist'), snap.breadth.histogram);
@@ -272,5 +368,11 @@ export function render(root) {
 
 on('toggle-sectors', () => {
   view.allSectors = !view.allSectors;
+  render($('#view'));
+});
+on('write-review', openReviewModal);
+on('delete-review', (el) => {
+  reviews.remove(el.dataset.id);
+  toast('Review removed');
   render($('#view'));
 });
