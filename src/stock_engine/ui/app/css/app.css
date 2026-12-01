@@ -659,6 +659,23 @@ dialog::backdrop { background: rgba(6, 8, 22, 0.6); }
 .eq-area { fill: var(--series); opacity: 0.1; }
 .eq-dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
 
+/* ------------------------------------------------------------------ trader reviews */
+
+.home-reviews { grid-column: 1 / -1; }
+.reviews-title-row { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rating-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--accent-soft); border: 1px solid var(--line); font-size: 0.84rem; }
+.rating-pill strong { color: var(--accent); font-variant-numeric: tabular-nums; }
+.review-stars { display: inline-flex; align-items: center; gap: 2px; color: var(--ink-3); }
+.star-svg.is-on { color: var(--accent-fill); }
+
+.reviews-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.review-card { display: grid; gap: 12px; align-content: space-between; padding: 16px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line-soft); }
+.review-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.review-del { margin-left: auto; }
+.review-quote { margin: 0; color: var(--ink); font-size: 0.94rem; line-height: 1.5; }
+.review-author { display: flex; align-items: center; gap: 10px; padding-top: 4px; border-top: 1px solid var(--line-soft); }
+.review-author b { display: block; font-size: 0.9rem; font-weight: 600; }
+
 /* ------------------------------------------------------------------ responsive */
 
 @media (max-width: 1240px) {
@@ -675,6 +692,7 @@ dialog::backdrop { background: rgba(6, 8, 22, 0.6); }
   .learn { grid-template-columns: minmax(0, 1fr); }
   .outline { position: static; max-height: none; order: 2; }
   .split, .feedback, .settings { grid-template-columns: minmax(0, 1fr); }
+  .reviews-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .page-head-row { grid-template-columns: minmax(0, 1fr); align-items: start; }
   .page-tools { justify-content: flex-start; }
   .col-wide { display: none; }
@@ -710,6 +728,7 @@ dialog::backdrop { background: rgba(6, 8, 22, 0.6); }
   .setup-card { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "id price" "read read" "spark spark" "levels levels"; padding: 16px; }
   .levels { grid-template-columns: 1fr 1fr; }
   .setups { grid-template-columns: minmax(0, 1fr); }
+  .reviews-grid { grid-template-columns: minmax(0, 1fr); }
   .drawer { padding: 18px 16px 24px; }
   .components li { grid-template-columns: 96px minmax(0, 1fr) 3ch; }
   .components li .muted { display: none; }
