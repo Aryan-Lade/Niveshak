@@ -102,7 +102,7 @@ function renderSide() {
 const STATE_TEXT = {
   open: { title: 'Market open', dot: 'is-open' },
   closed: { title: 'Market closed', dot: 'is-closed' },
-  pre_open: { title: 'Opens at 09:15', dot: 'is-closed' },
+  pre_open: { title: 'Opens at 09:30', dot: 'is-closed' },
 };
 
 function renderTop() {
@@ -153,7 +153,8 @@ function renderTop() {
 const refreshSoon = debounce(() => refresh(), 90);
 
 function scrubTo(minute, final) {
-  const total = 555 + (minute || 0);
+  const openMin = app.snapshot?.meta?.open_minute ?? 570;
+  const total = openMin + (minute || 0);
   app.at = minute === null ? null : `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
   if (final) {
     if (ui.ribbon) ui.ribbon.dragging = false;
@@ -342,12 +343,18 @@ on('open-stock', (el) => stock.open(el.dataset.symbol));
 on('close-stock', () => stock.close());
 on('about-data', () => {
   const meta = app.snapshot ? app.snapshot.meta : null;
+  const isLive = meta && meta.data_mode !== 'simulated';
   openModal(html`
     <h2>Where the data comes from</h2>
-    <p>Prices, volume and open interest on these screens are <strong>simulated</strong>. The backend generates one deterministic session per calendar date for ${meta ? meta.universe : 'about 200'} NSE F&amp;O stocks, so the terminal works without a paid market feed. The symbols are real; the numbers are not quotes.</p>
-    <p>Everything derived from that feed is computed the same way it would be on real data: breadth, sector averages, the four build-up classes, trend quality, the strength score, pivot levels and order-block zones. The Learn section explains each formula.</p>
-    <p>To go live, connect a broker or licensed vendor feed in <code>analytics/market_engine.py</code> (replace <code>simulate_day</code>). Showing exchange data to other people needs a data licence from the exchange or an authorised vendor.</p>
-    <p class="muted">Not investment advice. Session hours follow NSE: 09:15 to 15:30 IST, Monday to Friday. Exchange holidays are not modelled yet.</p>`);
+    ${isLive
+      ? html`
+        <p>Prices and intraday 5-minute candles come from <strong>real NSE market data</strong> via Yahoo Finance across ${meta.universe} F&amp;O stocks. When a broker futures feed is not connected, open-interest build-up uses a transparent volume-flow accumulation proxy.</p>
+        <p>Live market tracking runs from <strong>09:30 to 15:30 IST</strong> (Monday to Friday). After 15:30 close, on weekends, and before 09:30 open, the market badge shows closed while the website stays open 24/7 with the latest completed session, replay, journal, lessons, and reviews.</p>`
+      : html`
+        <p>Prices, volume and open interest are currently using the <strong>simulated</strong> fallback session because the live market feed could not be reached. The symbols are real NSE F&amp;O stocks.</p>
+        <p>Live market tracking runs from <strong>09:30 to 15:30 IST</strong> (Monday to Friday), and the website stays open 24/7.</p>`}
+    <p>Everything derived from the feed is computed the same way: breadth, sector averages, the four build-up classes, trend quality, strength score, pivot levels and order-block zones. The Learn section explains each formula.</p>
+    <p class="muted">Not investment advice. Market session hours: 09:30 to 15:30 IST, Monday to Friday; website stays available 24/7.</p>`);
 });
 
 hooks.refresh = refresh;
