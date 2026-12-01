@@ -9,13 +9,13 @@ const f1 = (n) => Number(n).toFixed(1);
 const BUILDUP_UP = new Set(['long_buildup', 'short_covering']);
 const BUILDUP_FRESH = new Set(['long_buildup', 'short_buildup']);
 
-export function labelToMinute(label) {
+export function labelToMinute(label, openMinute = 570) {
   const [h, m] = label.split(':').map(Number);
-  return h * 60 + m - 555; // 09:15 is minute 0
+  return h * 60 + m - openMinute; // default 09:30 is minute 0
 }
 
-export function minuteToLabel(minute) {
-  const total = 555 + Math.round(minute);
+export function minuteToLabel(minute, openMinute = 570) {
+  const total = openMinute + Math.round(minute);
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
 
@@ -133,11 +133,12 @@ export function mountRibbon(el, { timeline, meta }, onScrub) {
   const H = 56;
   const padX = 8;
   const total = meta.session_minutes;
+  const openMin = meta.open_minute ?? 570;
   const mid = 24;
   const amp = 19;
   const scale = meta.universe * 0.8;
   const x = (minute) => padX + (minute / total) * (W - 2 * padX);
-  const minutes = timeline.times.map(labelToMinute);
+  const minutes = timeline.times.map((t) => labelToMinute(t, openMin));
   const live = meta.live_minute;
 
   let up = `M${f1(x(0))},${mid}`;
@@ -157,11 +158,11 @@ export function mountRibbon(el, { timeline, meta }, onScrub) {
   // Hour labels thin out on narrow ribbons so they never run into each other or the end labels.
   const labelled = W >= 520 ? [10, 11, 12, 13, 14, 15] : W >= 300 ? [11, 13] : [12];
   for (let hour = 10; hour <= 15; hour++) {
-    const m = hour * 60 - 555;
+    const m = hour * 60 - openMin;
     ticks += `<line class="rib-tick" x1="${f1(x(m))}" x2="${f1(x(m))}" y1="${mid - amp}" y2="${mid + amp}"/>`;
     if (labelled.includes(hour)) ticks += `<text class="rib-label" x="${f1(x(m))}" y="${H - 2}" text-anchor="middle">${hour}:00</text>`;
   }
-  ticks += `<text class="rib-label" x="${padX}" y="${H - 2}">09:15</text>` +
+  ticks += `<text class="rib-label" x="${padX}" y="${H - 2}">${minuteToLabel(0, openMin)}</text>` +
     `<text class="rib-label" x="${W - padX}" y="${H - 2}" text-anchor="end">15:30</text>`;
 
   const needleX = x(meta.minute);
@@ -210,7 +211,7 @@ export function mountRibbon(el, { timeline, meta }, onScrub) {
     }
     const i = Math.max(0, minutes.findIndex((m) => m >= minute));
     showTip(
-      html`<strong>${minuteToLabel(minute)}</strong><span>${timeline.advancing[i]} up, ${timeline.declining[i]} down</span><span class="tip-hint">${state.dragging ? 'Release to stay here' : 'Drag to replay'}</span>`,
+      html`<strong>${minuteToLabel(minute, openMin)}</strong><span>${timeline.advancing[i]} up, ${timeline.declining[i]} down</span><span class="tip-hint">${state.dragging ? 'Release to stay here' : 'Drag to replay'}</span>`,
       event.clientX, event.clientY
     );
   });
@@ -266,8 +267,10 @@ export function mountSectorLines(el, sectors, meta) {
     grid += `<line class="${value === 0 ? 'axis-zero' : 'grid-line'}" x1="${m.left}" x2="${m.left + plotW}" y1="${f1(y(value))}" y2="${f1(y(value))}"/>` +
       `<text class="axis-label" x="${m.left - 6}" y="${f1(y(value) + 4)}" text-anchor="end">${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toFixed(step < 1 ? 1 : 0)}%</text>`;
   }
-  for (const label of ['09:15', '11:00', '13:00', '15:30']) {
-    const minute = labelToMinute(label);
+  const openMin = meta.open_minute ?? 570;
+  const openLabel = minuteToLabel(0, openMin);
+  for (const label of [openLabel, '11:00', '13:00', '15:30']) {
+    const minute = labelToMinute(label, openMin);
     const anchor = minute === 0 ? 'start' : minute === meta.session_minutes ? 'end' : 'middle';
     grid += `<text class="axis-label" x="${f1(m.left + (minute / meta.session_minutes) * plotW)}" y="${H - 6}" text-anchor="${anchor}">${label}</text>`;
   }
@@ -314,7 +317,7 @@ export function mountSectorLines(el, sectors, meta) {
     cross.setAttribute('visibility', 'visible');
     const rows = [...focusList].sort((a, b) => b.path[i] - a.path[i]);
     showTip(
-      html`<strong>${i === lastIdx ? meta.as_of : minuteToLabel(i * meta.bar_minutes)}</strong>${rows.map(
+      html`<strong>${i === lastIdx ? meta.as_of : minuteToLabel(i * meta.bar_minutes, openMin)}</strong>${rows.map(
         (s) => html`<span class="tip-row"><i class="key f-${s.path[i] > 0.05 ? 'up' : s.path[i] < -0.05 ? 'down' : 'flat'}"></i>${s.name}<b>${pct(s.path[i])}</b></span>`
       )}`,
       event.clientX, event.clientY
@@ -566,7 +569,9 @@ export function mountCandles(el, detail, mode) {
   const volH = 44;
   const plotW = W - m.left - m.right;
   const priceBottom = H - m.bottom - volH - 8;
-  const slots = mode === 'intraday' ? 75 : candles.length;
+  const openMin = detail.meta?.open_minute ?? 570;
+  const barMin = detail.meta?.bar_minutes || 5;
+  const slots = mode === 'intraday' ? Math.ceil((detail.meta?.session_minutes || 360) / barMin) : candles.length;
   const cw = plotW / slots;
   const bodyW = clamp(cw * 0.62, 1.500, 12);
   const x = (i) => m.left + (i + 0.5) * cw;
@@ -588,7 +593,7 @@ export function mountCandles(el, detail, mode) {
   }
   if (mode === 'intraday') {
     for (let hour = 10; hour <= 15; hour++) {
-      const slot = (hour * 60 - 555) / 5;
+      const slot = (hour * 60 - openMin) / barMin;
       grid += `<text class="axis-label" x="${f1(m.left + slot * cw)}" y="${H - 6}" text-anchor="middle">${hour}:00</text>`;
     }
   } else {
