@@ -146,7 +146,92 @@ export const watchlist = {
   },
 };
 
-export const LOCAL_KEYS = ['journal', 'posts', 'posts.hidden', 'posts.likes', 'feedback', 'progress', 'watchlist'];
+export const LOCAL_KEYS = ['journal', 'posts', 'posts.hidden', 'posts.likes', 'feedback', 'progress', 'watchlist', 'reviews'];
+
+export const REVIEW_FEATURES = [
+  'Order-block zones',
+  'Sector flow & breadth',
+  'OI build-up & boards',
+  'Session replay',
+  'Journal & analytics',
+];
+
+const CURATED_REVIEWS = [
+  {
+    id: 'rev-1',
+    sample: true,
+    author: 'Aarav Mehta',
+    role: 'Intraday F&O Trader · Mumbai',
+    rating: 5,
+    feature: 'Order-block zones',
+    text: 'Having the 5-minute demand and supply zones plotted automatically alongside floor pivots saves me 20 minutes before 09:30. I stop chasing breakouts and wait cleanly for retests.',
+  },
+  {
+    id: 'rev-2',
+    sample: true,
+    author: 'Sneha Kulkarni',
+    role: 'Swing & Positional Trader · Pune',
+    rating: 5,
+    feature: 'Sector flow & breadth',
+    text: 'The Flow map and sector leader/laggard view make rotation obvious at a glance. Whenever Capital Markets or PSU Banks diverge from breadth, it keeps me on the right side of the index.',
+  },
+  {
+    id: 'rev-3',
+    sample: true,
+    author: 'Vikramaditya Nair',
+    role: 'Options Trader · Bengaluru',
+    rating: 5,
+    feature: 'OI build-up & boards',
+    text: 'Separating genuine Long build-up from Short covering on the Bullish board is so clean. The choppy filter removes sideways noise so only directional setups surface.',
+  },
+  {
+    id: 'rev-4',
+    sample: true,
+    author: 'Priya Sharma',
+    role: 'Part-time Equity Trader · New Delhi',
+    rating: 5,
+    feature: 'Session replay',
+    text: 'Even after 15:30 market close, the site stays open so I can scrub the session ribbon back to 10:15 or 13:00 and study how order-block setups played out without rushing.',
+  },
+  {
+    id: 'rev-5',
+    sample: true,
+    author: 'Kabir Malhotra',
+    role: 'Prop Desk Analyst · Gurugram',
+    rating: 4,
+    feature: 'Journal & analytics',
+    text: 'Logging R-multiples right from the stock drawer into the Journal changed how I size positions. Seeing setup-wise profit factor next to daily market flow keeps discipline tight.',
+  },
+  {
+    id: 'rev-6',
+    sample: true,
+    author: 'Ritu Deshmukh',
+    role: 'Price Action Trader · Ahmedabad',
+    rating: 5,
+    feature: 'Order-block zones',
+    text: 'Zero clutter, fast keyboard search with Ctrl+K, and honest risk-to-reward math on every card. Easily the cleanest NSE F&O terminal workflow I have used.',
+  },
+];
+
+export const reviews = {
+  all() {
+    const mine = store.load('reviews', []).map((r) => ({ ...r, mine: true }));
+    return [...mine, ...CURATED_REVIEWS];
+  },
+  add(review) {
+    const mine = store.load('reviews', []);
+    mine.unshift({ id: uid(), created: Date.now(), mine: true, ...review });
+    store.save('reviews', mine);
+  },
+  remove(id) {
+    store.save('reviews', store.load('reviews', []).filter((r) => r.id !== id));
+  },
+  summary() {
+    const all = reviews.all();
+    const total = all.reduce((acc, r) => acc + Number(r.rating || 5), 0);
+    return { count: all.length, avg: all.length ? total / all.length : 5 };
+  },
+};
 
 export function exportLocalData() {
   const out = {};
