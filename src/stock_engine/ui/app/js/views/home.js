@@ -113,7 +113,7 @@ function sectorsCard(snap) {
       <header class="card-head">
         <h2 id="sectors-title">Sectors now</h2>
         <p class="card-note">Equal-weighted average of each sector's stocks</p>
-        <a class="card-link" href="#/flow/market">Open Flow${icon('arrowRight', { size: 15 })}</a>
+        <a class="card-link" href="#/flow/map">Open Flow${icon('arrowRight', { size: 15 })}</a>
       </header>
       <div class="sector-chart" id="home-sectors"></div>
       <div class="sector-lists">
