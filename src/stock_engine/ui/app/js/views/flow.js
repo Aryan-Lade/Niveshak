@@ -1,15 +1,15 @@
 // Flow: the whole F&O universe four ways - market strip, flow map, and the two boards.
 
-import { $, html, setHTML, icon, buildupMark, pct, num, debounce } from '../util.js';
+import { $, html, raw, setHTML, icon, buildupMark, pct, num, debounce } from '../util.js';
 import { app, on, go, hooks } from '../state.js';
-import { mountStrip, mountFlowMap, sparkline } from '../charts.js';
+import { mountStrip, mountFlowMap, miniLevelChart, sparkline } from '../charts.js';
 import { change, buildupTag, scoreMeter, advDecBar, zoneBand, stockTable, errorState } from '../components.js';
 
 export const usesSnapshot = true;
 
 const TABS = [
-  { id: 'market', label: 'Market' },
   { id: 'map', label: 'Flow map' },
+  { id: 'market', label: 'Market' },
   { id: 'bullish', label: 'Bullish' },
   { id: 'bearish', label: 'Bearish' },
 ];
@@ -114,15 +114,134 @@ function marketTab(snap) {
     ${tableCard(snap)}`;
 }
 
-function mapTab(snap) {
+function pickMatrixStocks(snap, side, needed = 15) {
+  const pool = filteredStocks(snap);
+  const board = (snap.boards[side] || []).filter((b) => pool.some((p) => p.symbol === b.symbol));
+  const seen = new Set(board.map((b) => b.symbol));
+  const wantUp = side === 'bullish';
+  const extras = pool
+    .filter((s) => !seen.has(s.symbol) && (wantUp ? s.change_pct >= 0 : s.change_pct < 0))
+    .sort((a, b) => (b.score - a.score) || (wantUp ? b.change_pct - a.change_pct : a.change_pct - b.change_pct));
+  return [...board, ...extras].slice(0, needed);
+}
+
+function starDots(score) {
+  const stars = Math.max(1, Math.min(5, Math.round((score || 20) / 20)));
+  return raw(`<span class="mx-stars" aria-label="${stars} of 5">${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}</span>`);
+}
+
+function matrixTile(s, side, featured = false) {
+  const up = side === 'bullish';
+  const buShort = s.buildup_label.toUpperCase();
   return html`
-    <section class="card" aria-labelledby="map-title">
-      <header class="card-head">
-        <h2 id="map-title">Flow map</h2>
-        <p class="card-note">Sector, then open-interest build-up, then whether the move is trending or choppy. Band thickness is the number of stocks. Click any bar to filter the table.</p>
+    <button class="mx-tile is-${up ? 'up' : 'down'}${featured ? ' is-featured' : ''}" data-action="open-stock" data-symbol="${s.symbol}" title="${s.symbol} (${s.name}) · ${s.buildup_label}">
+      <div class="mx-head">
+        <span class="mx-sym">${s.symbol}</span>
+        <span class="mx-chg ${up ? 't-up' : 't-down'}">${pct(s.change_pct)}</span>
+      </div>
+      <div class="mx-sub">
+        <span class="mx-name">${s.name}</span>
+        <span class="mx-ltp">₹${num(s.ltp)}</span>
+      </div>
+      ${featured ? html`<span class="mx-badge is-${up ? 'up' : 'down'}">${buShort}</span>` : ''}
+      <div class="mx-spark">${sparkline(s.spark, { width: 100, height: featured ? 30 : 22 })}</div>
+      <div class="mx-foot">
+        ${starDots(s.score)}
+        <span class="mx-oi">${featured ? `OI ${pct(s.oi_change_pct, 1)}` : buShort.replace('BUILD-UP', 'BU').replace('SHORT COVERING', 'SC').replace('LONG UNWINDING', 'LU')}</span>
+      </div>
+    </button>`;
+}
+
+function heroFlowCard(r, side) {
+  const up = side === 'bullish';
+  const lv = r.levels || {};
+  const zone = lv.zone;
+  const plan = lv.plan;
+  const buShort = r.buildup_label.toUpperCase();
+  return html`
+    <article class="flow-hero-card is-${up ? 'up' : 'down'}" data-action="open-stock" data-symbol="${r.symbol}" tabindex="0">
+      <div class="fh-card-top">
+        <div class="fh-card-id">
+          <div class="fh-title-line">
+            <span class="fh-sym">${r.symbol}</span>
+            <span class="fh-pill is-${up ? 'up' : 'down'}">${up ? 'BULL' : 'BEAR'}</span>
+            <span class="fh-score-ring is-${up ? 'up' : 'down'}" title="Strength score ${r.score}/100">${r.score}</span>
+          </div>
+          <p class="fh-company">${r.name} · ${r.sector}</p>
+          <p class="fh-price-line">
+            <span class="fh-ltp">₹${num(r.ltp)}</span>
+            <span class="${up ? 't-up' : 't-down'}">${pct(r.change_pct)}</span>
+          </p>
+        </div>
+        <div class="fh-card-chart">
+          <div class="fh-chart-meta">
+            <span class="fh-bu-tag">${buShort}</span>
+            <span class="fh-oi-tag">OI ${pct(r.oi_change_pct, 1)} · ${r.volume_ratio.toFixed(1)}×</span>
+          </div>
+          ${miniLevelChart(r)}
+        </div>
+      </div>
+      <dl class="fh-card-levels">
+        <div><dt>${up ? 'S1' : 'R1'}</dt><dd>${num(up ? lv.s1 : lv.r1)}</dd></div>
+        <div><dt>ZONE</dt><dd>${zone ? `${num(zone.low, 0)}–${num(zone.high, 0)}` : 'Forming'}</dd></div>
+        <div><dt>${up ? 'R1' : 'S1'}</dt><dd>${num(up ? lv.r1 : lv.s1)}</dd></div>
+        <div><dt>${up ? 'R2' : 'S2'}</dt><dd>${num(up ? lv.r2 : lv.s2)}</dd></div>
+        <div><dt>R:R</dt><dd class="${up ? 't-up' : 't-down'}">${plan ? `1:${plan.reward_to_risk.toFixed(1)}` : '—'}</dd></div>
+      </dl>
+      <div class="fh-card-bar"><i style="width:${Math.min(100, Math.max(18, r.score))}%"></i></div>
+    </article>`;
+}
+
+function mapTab(snap) {
+  const bullAll = pickMatrixStocks(snap, 'bullish', 15);
+  const bearAll = pickMatrixStocks(snap, 'bearish', 15);
+  const bullDense = bullAll.slice(0, 12);
+  const bullFeatured = bullAll.slice(12, 15).length ? bullAll.slice(12, 15) : bullAll.slice(0, 3);
+  const bearDense = bearAll.slice(0, 12);
+  const bearFeatured = bearAll.slice(12, 15).length ? bearAll.slice(12, 15) : bearAll.slice(0, 3);
+
+  const bullHeroes = (snap.boards.bullish || []).filter((r) => !view.query || r.symbol.toLowerCase().includes(view.query.trim().toLowerCase()) || r.name.toLowerCase().includes(view.query.trim().toLowerCase())).slice(0, 3);
+  const bearHeroes = (snap.boards.bearish || []).filter((r) => !view.query || r.symbol.toLowerCase().includes(view.query.trim().toLowerCase()) || r.name.toLowerCase().includes(view.query.trim().toLowerCase())).slice(0, 3);
+
+  return html`
+    <section class="flow-hud-card" aria-labelledby="map-title">
+      <header class="flow-hud-head">
+        <div class="flow-hud-title">
+          <h2 id="map-title">Institutional flow terminal</h2>
+          <span class="hud-stat t-up">▲ BULLISH ${snap.breadth.advancing}</span>
+          <span class="hud-stat t-down">▼ BEARISH ${snap.breadth.declining}</span>
+          <span class="hud-stat muted">CHOPPY ${snap.breadth.choppy}</span>
+          ${view.filter ? html`<button class="chip chip-clear" data-action="clear-filter">${icon('close', { size: 13 })}${view.filter.label}</button>` : ''}
+        </div>
+        <p class="card-note">Sector trajectory fan (09:30–15:30 IST), build-up matrix &amp; order-block cards. Click any stock to inspect.</p>
       </header>
-      <div class="scroll-x"><div id="flow-map"></div></div>
-      ${legend()}
+
+      <div class="flow-hud">
+        <div class="flow-fan-pane" id="flow-map"></div>
+
+        <div class="flow-matrix-pane" aria-label="Bullish and bearish flow matrix">
+          <div class="flow-matrix-half is-up">
+            <div class="mx-cols-3">${bullDense.map((s) => matrixTile(s, 'bullish', false))}</div>
+            <div class="mx-col-feat">${bullFeatured.map((s) => matrixTile(s, 'bullish', true))}</div>
+          </div>
+
+          <div class="flow-matrix-divider" aria-hidden="true"><span></span></div>
+
+          <div class="flow-matrix-half is-down">
+            <div class="mx-cols-3">${bearDense.map((s) => matrixTile(s, 'bearish', false))}</div>
+            <div class="mx-col-feat">${bearFeatured.map((s) => matrixTile(s, 'bearish', true))}</div>
+          </div>
+        </div>
+
+        <div class="flow-hero-pane" aria-label="Featured order-block setups">
+          <div class="flow-hero-stack">
+            ${bullHeroes.length ? bullHeroes.map((r) => heroFlowCard(r, 'bullish')) : html`<p class="hud-empty">No bullish setups cleared the choppy filter yet.</p>`}
+          </div>
+          <div class="flow-hero-stack">
+            ${bearHeroes.length ? bearHeroes.map((r) => heroFlowCard(r, 'bearish')) : html`<p class="hud-empty">No bearish setups cleared the choppy filter yet.</p>`}
+          </div>
+        </div>
+      </div>
     </section>
     ${tableCard(snap)}`;
 }
@@ -190,7 +309,7 @@ export function render(root, route) {
     setHTML(root, app.error ? errorState(app.error) : html`<p class="boot">Loading the session…</p>`);
     return;
   }
-  const tab = TABS.some((t) => t.id === route.arg) ? route.arg : 'market';
+  const tab = TABS.some((t) => t.id === route.arg) ? route.arg : 'map';
   const keepFocus = document.activeElement && document.activeElement.id === 'flow-query';
   const caret = keepFocus ? document.activeElement.selectionStart : null;
 
@@ -214,7 +333,7 @@ export function render(root, route) {
     </div>`);
 
   if (tab === 'market') mountStrip($('#flow-strip'), snap.stocks, snap.sectors, (symbol) => hooks.openStock(symbol));
-  if (tab === 'map') mountFlowMap($('#flow-map'), snap, view.filter, (filter) => { setFilter(filter); render(root, route); });
+  if (tab === 'map') mountFlowMap($('#flow-map'), snap, view.filter, (filter) => { setFilter(filter); render(root, route); }, (symbol) => hooks.openStock(symbol));
 
   const input = $('#flow-query');
   input.addEventListener('input', debounce(() => {
@@ -232,11 +351,11 @@ on('pick-sector', (el) => {
   const name = el.dataset.sector;
   const same = view.filter && view.filter.type === 'sector' && view.filter.key === name;
   setFilter(same ? null : { type: 'sector', key: name, label: name });
-  if (app.route.name === 'flow' && (app.route.arg === 'market' || !app.route.arg)) {
+  if (app.route.name === 'flow' && (!app.route.arg || app.route.arg === 'market' || app.route.arg === 'map')) {
     render($('#view'), app.route);
     if (!same) $('#stock-table').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } else {
-    go('flow/market');
+    go('flow/map');
   }
 });
 
