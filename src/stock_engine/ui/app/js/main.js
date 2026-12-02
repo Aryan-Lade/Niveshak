@@ -253,7 +253,7 @@ function paletteItems(query) {
   const stocks = (app.snapshot ? app.snapshot.stocks : [])
     .map((s) => ({ kind: 'Stock', title: s.symbol, sub: `${s.name}, ${s.sector}`, run: () => hooks.openStock(s.symbol) }));
   const sectors = (app.snapshot ? app.snapshot.sectors : [])
-    .map((s) => ({ kind: 'Sector', title: s.name, sub: `${s.count} stocks`, run: () => { flow.setFilter({ type: 'sector', key: s.name, label: s.name }); go('flow/market'); } }));
+    .map((s) => ({ kind: 'Sector', title: s.name, sub: `${s.count} stocks`, run: () => { flow.setFilter({ type: 'sector', key: s.name, label: s.name }); go('flow/map'); } }));
   if (!q) return [...pages, ...stocks.slice(0, 6)];
   const score = (item) => {
     const title = item.title.toLowerCase();
