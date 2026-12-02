@@ -405,154 +405,256 @@ export function mountStrip(el, stocks, sectors, onOpen) {
   });
 }
 
-// ---------------------------------------------------------------- flow map (Sankey)
+// ---------------------------------------------------------------- flow map (Image 2 Neural Trajectory Fan + Spine)
 
 /**
- * Three columns: sector -> build-up class -> trend state. Band thickness
- * is the number of stocks. Click a node to filter the table below.
+ * Left zone of the institutional Flow HUD:
+ * 1) Left sector rail with % change badges (click to filter)
+ * 2) Multi-stock intraday % trajectories fanning out from 0% across 09:30-15:30
+ * 3) Vertical distribution spine with Bullish & Bearish cluster boxes and Bezier filaments
  */
-export function mountFlowMap(el, snapshot, selected, onSelect) {
-  const W = Math.max(780, el.clientWidth);
-  const H = 620;
-  const nodeW = 10;
-  const gapY = 6;
+export function mountFlowMap(el, snapshot, selected, onSelect, onOpenStock) {
+  const W = Math.max(440, el.clientWidth || 520);
+  const H = 680;
   const stocks = snapshot.stocks;
+  const sectors = snapshot.sectors;
+  const meta = snapshot.meta;
+  const openMin = meta.open_minute ?? 570;
 
-  const classOrder = ['long_buildup', 'short_covering', 'flat', 'long_unwinding', 'short_buildup'];
-  const classNames = { long_buildup: 'Long build-up', short_covering: 'Short covering', flat: 'Flat', long_unwinding: 'Long unwinding', short_buildup: 'Short build-up' };
-  const classNotes = { long_buildup: 'price up, OI up', short_covering: 'price up, OI down', flat: 'unchanged', long_unwinding: 'price down, OI down', short_buildup: 'price down, OI up' };
-  const biasOrder = ['bullish', 'choppy', 'bearish'];
-  const biasNames = { bullish: 'Trending up', choppy: 'Choppy', bearish: 'Trending down' };
-  const biasNotes = { bullish: 'ranked on the bullish board', choppy: 'left off the boards', bearish: 'ranked on the bearish board' };
-  const dirOfClass = (c) => (c === 'flat' ? 'flat' : BUILDUP_UP.has(c) ? 'up' : 'down');
+  const railW = 132;
+  const spineX = W - 88;
+  const plotLeft = railW + 14;
+  const plotRight = spineX - 10;
+  const plotW = Math.max(120, plotRight - plotLeft);
+  const yTop = 18;
+  const yBottom = H - 26;
+  const yMid = (yTop + yBottom) / 2;
 
-  const count = (test) => stocks.reduce((n, s) => n + (test(s) ? 1 : 0), 0);
-  const columns = [
-    snapshot.sectors.map((s) => ({
-      id: 'sector:' + s.name, type: 'sector', key: s.name, label: s.name, note: pct(s.change_pct), value: s.count,
-      dir: s.change_pct > 0.05 ? 'up' : s.change_pct < -0.05 ? 'down' : 'flat',
-    })),
-    classOrder.map((c) => ({ id: 'buildup:' + c, type: 'buildup', key: c, label: classNames[c], note: classNotes[c], value: count((s) => s.buildup === c), dir: dirOfClass(c), fresh: BUILDUP_FRESH.has(c) })).filter((n) => n.value),
-    biasOrder.map((b) => ({ id: 'bias:' + b, type: 'bias', key: b, label: biasNames[b], note: biasNotes[b], value: count((s) => s.bias === b), dir: b === 'bullish' ? 'up' : b === 'bearish' ? 'down' : 'flat' })).filter((n) => n.value),
-  ];
-  const colX = [164, Math.round(W * 0.5), W - 196];
-  const scale = Math.min(...columns.map((col) => (H - 16 - gapY * (col.length - 1)) / col.reduce((n, node) => n + node.value, 0)));
-  const nodes = new Map();
-  columns.forEach((col, c) => {
-    const height = col.reduce((n, node) => n + node.value * scale, 0) + gapY * (col.length - 1);
-    let y = (H - height) / 2;
-    for (const node of col) {
-      Object.assign(node, { x: colX[c], y0: y, y1: y + node.value * scale, outY: y, inY: y, col: c });
-      nodes.set(node.id, node);
-      y = node.y1 + gapY;
+  const maxAbs = Math.max(
+    2.5,
+    Math.min(6.5, ...stocks.map((s) => Math.max(0, ...s.spark.map((v) => Math.abs(v)))))
+  );
+  const yForPct = (val) => yMid - clamp(val / maxAbs, -1, 1) * ((yBottom - yTop) / 2 - 14);
+
+  // Subtle horizontal grid + 0% midline + session time labels
+  let grid = `<line class="fh-zero" x1="${plotLeft}" x2="${spineX + 18}" y1="${f1(yMid)}" y2="${f1(yMid)}"/>`;
+  for (const lvl of [-2, -1, 1, 2]) {
+    if (Math.abs(lvl) <= maxAbs) {
+      const yy = f1(yForPct(lvl));
+      grid += `<line class="fh-grid" x1="${plotLeft}" x2="${plotRight}" y1="${yy}" y2="${yy}"/>` +
+        `<text class="fh-axis" x="${plotLeft + 4}" y="${Number(yy) - 3}">${lvl > 0 ? '+' : '−'}${Math.abs(lvl)}%</text>`;
     }
+  }
+  const openLbl = minuteToLabel(0, openMin);
+  for (const label of [openLbl, '11:00', '13:00', '15:30']) {
+    const m = labelToMinute(label, openMin);
+    const xx = plotLeft + (m / Math.max(1, meta.session_minutes)) * plotW;
+    const anchor = m === 0 ? 'start' : m >= meta.session_minutes ? 'end' : 'middle';
+    grid += `<text class="fh-axis" x="${f1(xx)}" y="${H - 8}" text-anchor="${anchor}">${label}</text>`;
+  }
+
+  // Left vertical glowing bull/bear rail + clickable sector badges
+  let rail = `<line class="fh-rail-up" x1="${railW + 4}" x2="${railW + 4}" y1="${yTop}" y2="${f1(yMid - 4)}"/>` +
+    `<line class="fh-rail-down" x1="${railW + 4}" x2="${railW + 4}" y1="${f1(yMid + 4)}" y2="${yBottom}"/>`;
+  const secStep = (yBottom - yTop) / Math.max(1, sectors.length);
+  sectors.forEach((sec, idx) => {
+    const cy = yTop + (idx + 0.5) * secStep;
+    const dir = sec.change_pct > 0.05 ? 'up' : sec.change_pct < -0.05 ? 'down' : 'flat';
+    const isPicked = selected && selected.type === 'sector' && selected.key === sec.name;
+    const shortName = sec.name.length > 13 ? sec.name.slice(0, 12) + '…' : sec.name;
+    rail += `<g class="fh-sec${isPicked ? ' is-picked' : ''}" data-sector="${esc(sec.name)}" tabindex="0" role="button">` +
+      `<rect class="fh-sec-hit" x="2" y="${f1(cy - secStep / 2)}" width="${railW}" height="${f1(secStep)}" rx="4"/>` +
+      `<text class="fh-sec-name" x="${railW - 44}" y="${f1(cy + 3.5)}" text-anchor="end">${esc(shortName)}</text>` +
+      `<rect class="fh-sec-pill f-pill-${dir}" x="${railW - 40}" y="${f1(cy - 7)}" width="38" height="14" rx="3"/>` +
+      `<text class="fh-sec-pct t-${dir}" x="${railW - 21}" y="${f1(cy + 3)}" text-anchor="middle">${sec.change_pct >= 0 ? '+' : '−'}${Math.abs(sec.change_pct).toFixed(1)}%</text>` +
+      `</g>`;
   });
 
-  const tally = new Map();
-  const bump = (source, target, cls) => {
-    const key = source + '|' + target;
-    const link = tally.get(key) || { source, target, value: 0, cls };
-    link.value += 1;
-    tally.set(key, link);
-  };
-  for (const s of stocks) {
-    bump('sector:' + s.sector, 'buildup:' + s.buildup, s.buildup);
-    bump('buildup:' + s.buildup, 'bias:' + s.bias, s.buildup);
-  }
-  const links = [...tally.values()].filter((l) => nodes.has(l.source) && nodes.has(l.target));
-  const order = (id) => nodes.get(id).y0;
-  links.sort((a, b) => order(a.source) - order(b.source) || order(a.target) - order(b.target));
-  for (const link of links) {
-    const node = nodes.get(link.source);
-    link.sy = node.outY;
-    node.outY += link.value * scale;
-  }
-  links.sort((a, b) => order(a.target) - order(b.target) || order(a.source) - order(b.source));
-  for (const link of links) {
-    const node = nodes.get(link.target);
-    link.ty = node.inY;
-    node.inY += link.value * scale;
-  }
+  // Plot all stock trajectories across session
+  const len = Math.max(2, stocks[0]?.spark?.length || 2);
+  const xEnd = plotLeft + (meta.minute / Math.max(1, meta.session_minutes)) * plotW;
+  let paths = '';
+  const endpoints = [];
+
+  stocks.forEach((s, idx) => {
+    const pts = s.spark && s.spark.length ? s.spark : [0, s.change_pct];
+    const dir = s.bias === 'choppy' ? 'flat' : s.change_pct >= 0 ? 'up' : 'down';
+    const d = pts.map((v, k) => {
+      const xx = plotLeft + (k / Math.max(1, pts.length - 1)) * (xEnd - plotLeft);
+      const yy = yForPct(v);
+      return `${k ? 'L' : 'M'}${f1(xx)},${f1(yy)}`;
+    }).join('');
+    const finalY = yForPct(pts[pts.length - 1]);
+    const matchSel = !selected
+      || (selected.type === 'sector' && s.sector === selected.key)
+      || (selected.type === 'buildup' && s.buildup === selected.key)
+      || (selected.type === 'bias' && s.bias === selected.key);
+    const dim = selected && !matchSel ? ' is-dim' : '';
+    const strong = s.score >= 55 ? ' is-strong' : '';
+    paths += `<path class="fh-traj fh-traj-${dir}${strong}${dim}" data-i="${idx}" d="${d}"/>`;
+    endpoints.push({ s, dir, y: finalY });
+  });
+
+  // Vertical distribution spine + cluster frames + Bezier filaments to matrix columns
+  const bullPts = endpoints.filter((e) => e.dir === 'up');
+  const bearPts = endpoints.filter((e) => e.dir === 'down');
+  const bullTop = bullPts.length ? Math.min(...bullPts.map((e) => e.y)) - 8 : yTop + 20;
+  const bullBot = bullPts.length ? Math.max(...bullPts.map((e) => e.y)) + 8 : yMid - 40;
+  const bearTop = bearPts.length ? Math.min(...bearPts.map((e) => e.y)) - 8 : yMid + 40;
+  const bearBot = bearPts.length ? Math.max(...bearPts.map((e) => e.y)) + 8 : yBottom - 20;
+
+  let spine = `<line class="fh-spine" x1="${spineX}" x2="${spineX}" y1="${yTop}" y2="${yBottom}"/>`;
+  // Bullish cluster frame
+  const bBoxH = Math.max(38, Math.min(yMid - yTop - 16, bullBot - bullTop));
+  const bBoxY = clamp(bullTop, yTop + 4, yMid - bBoxH - 12);
+  spine += `<g class="fh-cluster" data-bias="bullish" tabindex="0" role="button">` +
+    `<rect class="fh-box fh-box-up" x="${spineX - 10}" y="${f1(bBoxY)}" width="24" height="${f1(bBoxH)}" rx="4"/>` +
+    `<text class="fh-box-lbl t-up" x="${spineX + 2}" y="${f1(bBoxY - 5)}" text-anchor="middle">${bullPts.length}</text>` +
+    `</g>`;
+  // Bearish cluster frame
+  const rBoxH = Math.max(38, Math.min(yBottom - yMid - 16, bearBot - bearTop));
+  const rBoxY = clamp(bearTop, yMid + 12, yBottom - rBoxH - 4);
+  spine += `<g class="fh-cluster" data-bias="bearish" tabindex="0" role="button">` +
+    `<rect class="fh-box fh-box-down" x="${spineX - 10}" y="${f1(rBoxY)}" width="24" height="${f1(rBoxH)}" rx="4"/>` +
+    `<text class="fh-box-lbl t-down" x="${spineX + 2}" y="${f1(rBoxY + rBoxH + 12)}" text-anchor="middle">${bearPts.length}</text>` +
+    `</g>`;
+
+  // Bezier filaments connecting clusters -> 4 matrix rows on right edge
+  let fibers = '';
+  const rightX = W - 4;
+  const mx = (spineX + 14 + rightX) / 2;
+  const bullTargets = [yTop + 42, yTop + 115, yTop + 190, yTop + 265];
+  bullTargets.forEach((ty, k) => {
+    const sy = bBoxY + ((k + 0.5) / bullTargets.length) * bBoxH;
+    fibers += `<path class="fh-fiber fh-fiber-up" d="M${spineX + 14},${f1(sy)}C${f1(mx)},${f1(sy)} ${f1(mx)},${f1(ty)} ${rightX},${f1(ty)}"/>` +
+      `<circle class="fh-node f-up" cx="${rightX}" cy="${f1(ty)}" r="3"/>`;
+  });
+  const bearTargets = [yMid + 48, yMid + 120, yMid + 195, yMid + 270];
+  bearTargets.forEach((ty, k) => {
+    const sy = rBoxY + ((k + 0.5) / bearTargets.length) * rBoxH;
+    fibers += `<path class="fh-fiber fh-fiber-down" d="M${spineX + 14},${f1(sy)}C${f1(mx)},${f1(sy)} ${f1(mx)},${f1(ty)} ${rightX},${f1(ty)}"/>` +
+      `<circle class="fh-node f-down" cx="${rightX}" cy="${f1(ty)}" r="3"/>`;
+  });
+  // Centerline bridge pulse
+  fibers += `<path class="fh-fiber-mid" d="M${spineX},${f1(yMid)}L${rightX},${f1(yMid)}"/>` +
+    `<circle class="fh-node-mid" cx="${spineX + 14}" cy="${f1(yMid)}" r="3.5"/>`;
+
+  // Terminal dots on spine
+  let dots = '';
+  endpoints.forEach((e, idx) => {
+    dots += `<circle class="fh-dot f-${e.dir}" data-i="${idx}" cx="${f1(xEnd)}" cy="${f1(e.y)}" r="${e.s.score >= 60 ? 2.6 : 1.7}"/>`;
+  });
+
+  el.innerHTML = `<svg class="chart flow-fan" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Intraday trajectories and flow distribution for ${stocks.length} NSE stocks">` +
+    grid + rail + paths + spine + fibers + dots + `</svg>`;
+
+  const svg = el.firstChild;
+  svg.addEventListener('pointermove', (event) => {
+    const traj = event.target.closest('.fh-traj, .fh-dot');
+    const secEl = event.target.closest('.fh-sec');
+    const clus = event.target.closest('.fh-cluster');
+    if (traj) {
+      const s = stocks[Number(traj.dataset.i)];
+      for (const p of svg.querySelectorAll('.fh-traj.is-hot')) p.classList.remove('is-hot');
+      const match = svg.querySelector(`.fh-traj[data-i="${traj.dataset.i}"]`);
+      if (match) match.classList.add('is-hot');
+      showTip(
+        html`<strong>${s.symbol} · ${s.name}</strong><span>${inr(s.ltp)} (${pct(s.change_pct)})</span><span>${s.sector} · ${s.buildup_label}</span><span class="tip-hint">Click to open chart</span>`,
+        event.clientX, event.clientY
+      );
+    } else if (secEl) {
+      const sec = sectors.find((x) => x.name === secEl.dataset.sector);
+      if (sec) showTip(html`<strong>${sec.name}</strong><span>${pct(sec.change_pct)} · ${sec.advancing}/${sec.count} up</span><span class="tip-hint">Click to filter stocks</span>`, event.clientX, event.clientY);
+    } else if (clus) {
+      const b = clus.dataset.bias;
+      showTip(html`<strong>${b === 'bullish' ? 'Bullish cluster' : 'Bearish cluster'}</strong><span class="tip-hint">Click to filter ${b} stocks</span>`, event.clientX, event.clientY);
+    } else {
+      for (const p of svg.querySelectorAll('.fh-traj.is-hot')) p.classList.remove('is-hot');
+      hideTip();
+    }
+  });
+  svg.addEventListener('pointerleave', () => {
+    for (const p of svg.querySelectorAll('.fh-traj.is-hot')) p.classList.remove('is-hot');
+    hideTip();
+  });
+  svg.addEventListener('click', (event) => {
+    const traj = event.target.closest('.fh-traj, .fh-dot');
+    if (traj && onOpenStock) {
+      onOpenStock(stocks[Number(traj.dataset.i)].symbol);
+      return;
+    }
+    const secEl = event.target.closest('.fh-sec');
+    if (secEl) {
+      const name = secEl.dataset.sector;
+      const same = selected && selected.type === 'sector' && selected.key === name;
+      onSelect(same ? null : { type: 'sector', key: name, label: name });
+      return;
+    }
+    const clus = event.target.closest('.fh-cluster');
+    if (clus) {
+      const b = clus.dataset.bias;
+      const same = selected && selected.type === 'bias' && selected.key === b;
+      onSelect(same ? null : { type: 'bias', key: b, label: b === 'bullish' ? 'Trending up' : 'Trending down' });
+    }
+  });
+}
+
+/**
+ * Compact dark-inset intraday level chart for the 6 featured BULL / BEAR cards.
+ * Draws the sparkline, shaded order-block zone, and dashed R2/R1/S1/S2 pivot guides.
+ */
+export function miniLevelChart(row) {
+  const W = 210;
+  const H = 84;
+  const pad = { top: 8, right: 34, bottom: 8, left: 4 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  const spark = row.spark && row.spark.length >= 2 ? row.spark : [0, row.change_pct || 0];
+  const prices = spark.map((p) => row.prev_close * (1 + p / 100));
+  const lv = row.levels || {};
+  const zone = lv.zone;
+
+  let lo = Math.min(...prices);
+  let hi = Math.max(...prices);
+  if (zone) { lo = Math.min(lo, zone.low); hi = Math.max(hi, zone.high); }
+  const span = Math.max(hi - lo, row.ltp * 0.004);
+  lo -= span * 0.14;
+  hi += span * 0.14;
+
+  const x = (i) => pad.left + (i / (prices.length - 1)) * plotW;
+  const y = (p) => pad.top + (1 - (p - lo) / (hi - lo)) * plotH;
+  const bull = row.bias === 'bullish';
+  const dir = bull ? 'up' : 'down';
 
   let out = '';
-  links.forEach((link, i) => {
-    const s = nodes.get(link.source), t = nodes.get(link.target);
-    const sx = s.x + nodeW, tx = t.x, mx = (sx + tx) / 2, h = link.value * scale;
-    const dir = dirOfClass(link.cls);
-    out += `<path class="fl-link ${BUILDUP_FRESH.has(link.cls) ? 'fl-fresh' : 'fl-closing'} f-${dir} s-${dir}" data-i="${i}" data-s="${esc(link.source)}" data-t="${esc(link.target)}" ` +
-      `d="M${sx},${f1(link.sy)}C${f1(mx)},${f1(link.sy)} ${f1(mx)},${f1(link.ty)} ${tx},${f1(link.ty)}L${tx},${f1(link.ty + h)}C${f1(mx)},${f1(link.ty + h)} ${f1(mx)},${f1(link.sy + h)} ${sx},${f1(link.sy + h)}Z"/>`;
-  });
-  for (const node of nodes.values()) {
-    const cy = (node.y0 + node.y1) / 2;
-    const picked = selected && selected.type === node.type && selected.key === node.key;
-    const hollow = node.type === 'buildup' && !node.fresh && node.dir !== 'flat';
-    out += `<g class="fl-node${picked ? ' is-picked' : ''}" data-id="${esc(node.id)}" tabindex="0" role="button" aria-pressed="${picked}" aria-label="${esc(node.label)}, ${node.value} stocks">` +
-      `<rect class="fl-bar ${hollow ? 'o-' + node.dir : 'f-' + node.dir}" x="${node.x}" y="${f1(node.y0)}" width="${nodeW}" height="${f1(Math.max(2, node.y1 - node.y0))}" rx="2"/>`;
-    if (node.col === 0) {
-      out += `<text class="fl-label" x="${node.x - 8}" y="${f1(cy + 4)}" text-anchor="end">${esc(node.label)} <tspan class="fl-note">${esc(node.note)}</tspan></text>` +
-        `<rect class="hit" x="0" y="${f1(node.y0 - gapY / 2)}" width="${node.x + nodeW}" height="${f1(node.y1 - node.y0 + gapY)}"/>`;
-    } else {
-      const tall = node.y1 - node.y0 > 30;
-      out += `<text class="fl-label fl-strong" x="${node.x + nodeW + 10}" y="${f1(cy + (tall ? -3 : 4))}">${esc(node.label)} <tspan class="fl-count">${node.value}</tspan></text>` +
-        (tall ? `<text class="fl-note" x="${node.x + nodeW + 10}" y="${f1(cy + 13)}">${esc(node.note)}</text>` : '') +
-        `<rect class="hit" x="${node.x - 4}" y="${f1(node.y0 - gapY / 2)}" width="${node.col === 2 ? W - node.x + 4 : 170}" height="${f1(node.y1 - node.y0 + gapY)}"/>`;
-    }
-    out += `</g>`;
+  // Order-block zone shading
+  if (zone && zone.state !== 'broken') {
+    const zy0 = y(zone.high);
+    const zy1 = y(zone.low);
+    out += `<rect class="mc-zone mc-zone-${dir}" x="${pad.left}" y="${f1(zy0)}" width="${plotW}" height="${f1(Math.max(2, zy1 - zy0))}" rx="2"/>`;
   }
 
-  el.innerHTML = `<svg class="chart flowmap" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="group" aria-label="Stocks flowing from sector to build-up class to trend state">${out}</svg>`;
-  const svg = el.firstChild;
-  const linkEls = [...svg.querySelectorAll('.fl-link')];
-
-  const light = (test) => {
-    svg.classList.add('is-hover');
-    for (const path of linkEls) path.classList.toggle('on', test(path));
-  };
-  const clear = () => {
-    svg.classList.remove('is-hover');
-    hideTip();
-    if (selected) applySelection();
-  };
-  const applySelection = () => {
-    if (!selected) return;
-    const id = selected.type + ':' + selected.key;
-    svg.classList.add('is-hover');
-    for (const path of linkEls) path.classList.toggle('on', path.dataset.s === id || path.dataset.t === id);
-  };
-  applySelection();
-
-  svg.addEventListener('pointermove', (event) => {
-    const nodeEl = event.target.closest('.fl-node');
-    const linkEl = event.target.closest('.fl-link');
-    if (nodeEl) {
-      const node = nodes.get(nodeEl.dataset.id);
-      light((path) => path.dataset.s === node.id || path.dataset.t === node.id);
-      showTip(html`<strong>${node.label}</strong><span>${node.value} stocks, ${node.note}</span><span class="tip-hint">Click to filter the table</span>`, event.clientX, event.clientY);
-    } else if (linkEl) {
-      const link = links[Number(linkEl.dataset.i)];
-      light((path) => path === linkEl);
-      showTip(html`<strong>${link.value} ${link.value === 1 ? 'stock' : 'stocks'}</strong><span>${nodes.get(link.source).label} to ${nodes.get(link.target).label}</span>`, event.clientX, event.clientY);
-    } else {
-      clear();
+  // Pivot lines inside visible range
+  const levelDefs = bull ? [['r2', 'R2'], ['r1', 'R1'], ['s1', 'S1']] : [['r1', 'R1'], ['s1', 'S1'], ['s2', 'S2']];
+  for (const [k, lbl] of levelDefs) {
+    const val = lv[k];
+    if (val && val >= lo && val <= hi) {
+      const yy = f1(y(val));
+      out += `<line class="mc-lvl" x1="${pad.left}" x2="${pad.left + plotW}" y1="${yy}" y2="${yy}"/>` +
+        `<text class="mc-lbl" x="${pad.left + plotW + 4}" y="${Number(yy) + 3}">${lbl}</text>`;
     }
-  });
-  svg.addEventListener('pointerleave', clear);
-  const pick = (nodeEl) => {
-    const node = nodes.get(nodeEl.dataset.id);
-    const same = selected && selected.type === node.type && selected.key === node.key;
-    onSelect(same ? null : { type: node.type, key: node.key, label: node.label });
-  };
-  svg.addEventListener('click', (event) => {
-    const nodeEl = event.target.closest('.fl-node');
-    if (nodeEl) pick(nodeEl);
-  });
-  svg.addEventListener('keydown', (event) => {
-    const nodeEl = event.target.closest('.fl-node');
-    if (nodeEl && (event.key === 'Enter' || event.key === ' ')) {
-      event.preventDefault();
-      pick(nodeEl);
-    }
-  });
+  }
+
+  // Area + price path
+  const line = prices.map((p, i) => `${i ? 'L' : 'M'}${f1(x(i))},${f1(y(p))}`).join('');
+  const area = `${line}L${f1(x(prices.length - 1))},${f1(pad.top + plotH)}L${f1(x(0))},${f1(pad.top + plotH)}Z`;
+  const lastY = y(prices[prices.length - 1]);
+  out += `<path class="mc-area mc-area-${dir}" d="${area}"/>` +
+    `<path class="mc-line s-${dir}" d="${line}"/>` +
+    `<circle class="f-${dir}" cx="${f1(x(prices.length - 1))}" cy="${f1(lastY)}" r="2.8"/>`;
+
+  return raw(`<svg class="mini-lvl-chart" viewBox="0 0 ${W} ${H}" aria-hidden="true">${out}</svg>`);
 }
 
 // ---------------------------------------------------------------- candles
