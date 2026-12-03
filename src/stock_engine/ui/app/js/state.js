@@ -12,12 +12,14 @@ export const DEFAULT_SETTINGS = {
 
 export const app = {
   settings: { ...DEFAULT_SETTINGS, ...store.load('settings', {}) },
+  user: null,           // authenticated user profile when signed in
+  authProviders: null,  // { google_enabled, gmail_smtp_enabled, sms_enabled, dev_mode }
   snapshot: null,       // latest /snapshot payload
   error: null,          // message when the last refresh failed
   at: null,             // 'HH:MM' while replaying, null when live
   lessons: null,        // /lessons payload, loaded on demand
   engine: null,         // { health, risk } from the backend, for the sidebar and Settings
-  route: { name: 'home', arg: null },
+  route: { name: 'home', arg: null, query: {} },
 };
 
 /** data-action handlers, called as handler(element, event). */
@@ -30,6 +32,7 @@ export const hooks = {
   rerender: () => {},
   openStock: () => {},
   renderSide: () => {},
+  renderTop: () => {},
   applyTheme: () => {},
   reschedule: () => {},
 };
@@ -37,6 +40,15 @@ export const hooks = {
 export function saveSettings(patch) {
   Object.assign(app.settings, patch);
   store.save('settings', app.settings);
+}
+
+export function setAuthSession(user, token = undefined) {
+  app.user = user || null;
+  try {
+    if (token) localStorage.setItem('niveshak.token', token);
+    else if (user === null) localStorage.removeItem('niveshak.token');
+  } catch (error) { /* storage unavailable */ }
+  if (user && user.name) saveSettings({ name: user.name });
 }
 
 export const go = (path) => { window.location.hash = '#/' + path; };
