@@ -15,19 +15,36 @@ import os
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Header, Query, WebSocket, WebSocketDisconnect, status
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, HTTPException, Header, Query, Request, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from stock_engine.analytics.lessons import course_outline
 from stock_engine.analytics.live_feed import get_live_market_engine
 from stock_engine.analytics.orderblock_engine import OrderBlockEngine
+from stock_engine.auth.providers import (
+    build_google_authorize_url,
+    exchange_google_code,
+    generate_otp_code,
+    provider_capabilities,
+    send_email_otp,
+    send_mobile_otp,
+)
+from stock_engine.auth.security import create_access_token, decode_access_token
+from stock_engine.auth.store import AuthStore, normalize_identifier
 
+load_dotenv()
 logger = logging.getLogger(__name__)
+SESSION_COOKIE_NAME = "niveshak_session"
 
 from stock_engine.api.schemas import (
+    AuthProvidersResponse,
+    AuthSessionResponse,
+    AuthUser,
     BacktestSummaryResponse,
     EquityResponse,
     EquitySnapshotItem,
@@ -37,6 +54,9 @@ from stock_engine.api.schemas import (
     KillSwitchRequest,
     NewsItem,
     NewsRecentResponse,
+    OtpRequestPayload,
+    OtpRequestResponse,
+    OtpVerifyPayload,
     PaperRunRequest,
     PaperRunResponse,
     PositionItem,
@@ -694,6 +714,180 @@ def get_orderblock_watchlist():
     """Returns curated high-conviction watchlist symbols."""
     engine = OrderBlockEngine()
     return engine.get_watchlist()
+
+
+# ==============================================================================
+# Free Lifetime Authentication (Google OAuth 2.0 + Gmail / Mobile OTP)
+# ==============================================================================
+
+def _extract_current_user(request: Request) -> Optional[Dict[str, Any]]:
+    token: Optional[str] = None
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+    if not token:
+        token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        return None
+    payload = decode_access_token(token)
+    if not payload or not payload.get("sub"):
+        return None
+    return AuthStore().get_user_by_id(str(payload["sub"]))
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=bool(os.getenv("VERCEL")),
+        max_age=7 * 86400,
+        path="/",
+    )
+
+
+@app.get("/api/v1/auth/providers", response_model=AuthProvidersResponse, tags=["Auth"])
+def get_auth_providers() -> AuthProvidersResponse:
+    """Report which free authentication providers are active."""
+    return AuthProvidersResponse(**provider_capabilities())
+
+
+@app.post("/api/v1/auth/otp/request", response_model=OtpRequestResponse, tags=["Auth"])
+def request_auth_otp(req: OtpRequestPayload) -> OtpRequestResponse:
+    """Generate and send a 6-digit OTP to a Gmail/email address or mobile number."""
+    purpose = req.purpose.strip().lower()
+    if purpose not in {"login", "register"}:
+        raise HTTPException(status_code=400, detail="Purpose must be 'login' or 'register'.")
+
+    try:
+        ident = normalize_identifier(req.channel, req.identifier)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    store = AuthStore()
+    existing = store.get_user_by_identifier(req.channel, ident)
+    if purpose == "login" and existing is None:
+        raise HTTPException(
+            status_code=404,
+            detail="No account found for this address/number. Switch to Register to create one.",
+        )
+
+    code = generate_otp_code()
+    store.create_otp_challenge(
+        channel=req.channel,
+        identifier=ident,
+        purpose=purpose,
+        code=code,
+        name=req.name,
+    )
+
+    try:
+        if req.channel == "email":
+            delivered, dev_otp = send_email_otp(ident, code, purpose)
+        else:
+            delivered, dev_otp = send_mobile_otp(ident, code, purpose)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        logger.warning("OTP delivery error for %s (%s): %s", ident, req.channel, exc)
+        raise HTTPException(status_code=502, detail="Could not send OTP right now. Check SMTP/SMS settings.")
+
+    msg = (
+        f"OTP sent to {ident}."
+        if delivered
+        else f"Local test mode active: use OTP {dev_otp} (configure SMTP/SMS in .env for real delivery)."
+    )
+    return OtpRequestResponse(
+        status="sent",
+        channel=req.channel,
+        identifier=ident,
+        delivered=delivered,
+        dev_mode=bool(dev_otp),
+        dev_otp=dev_otp,
+        expires_in_sec=600,
+        message=msg,
+    )
+
+
+@app.post("/api/v1/auth/otp/verify", response_model=AuthSessionResponse, tags=["Auth"])
+def verify_auth_otp(req: OtpVerifyPayload, response: Response) -> AuthSessionResponse:
+    """Verify the 6-digit OTP and create or sign in the user."""
+    try:
+        ident = normalize_identifier(req.channel, req.identifier)
+        user = AuthStore().verify_otp_and_login(
+            channel=req.channel,
+            identifier=ident,
+            code=req.code,
+            name=req.name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    token = create_access_token({"sub": user["id"], "provider": user["auth_provider"]})
+    _set_session_cookie(response, token)
+    return AuthSessionResponse(access_token=token, user=AuthUser(**user))
+
+
+@app.get("/api/v1/auth/google/start", tags=["Auth"])
+def auth_google_start(request: Request):
+    """Redirect browser to Google OAuth 2.0 consent screen."""
+    caps = provider_capabilities()
+    if not caps["google_enabled"]:
+        return RedirectResponse(url="/niveshak#/auth?auth_error=google_not_configured", status_code=302)
+    state = create_access_token({"purpose": "google_oauth"}, expires_in_sec=600)
+    redirect_uri = str(request.url_for("auth_google_callback"))
+    url = build_google_authorize_url(redirect_uri=redirect_uri, state=state)
+    return RedirectResponse(url=url, status_code=302)
+
+
+@app.get("/api/v1/auth/google/callback", name="auth_google_callback", tags=["Auth"])
+def auth_google_callback(
+    request: Request,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+):
+    """Handle Google OAuth 2.0 callback, upsert user, and issue session cookie."""
+    if error:
+        return RedirectResponse(url=f"/niveshak#/auth?auth_error={quote(error)}", status_code=302)
+    decoded_state = decode_access_token(state or "")
+    if not decoded_state or decoded_state.get("purpose") != "google_oauth" or not code:
+        return RedirectResponse(url="/niveshak#/auth?auth_error=invalid_oauth_state", status_code=302)
+
+    try:
+        redirect_uri = str(request.url_for("auth_google_callback"))
+        profile = exchange_google_code(code=code, redirect_uri=redirect_uri)
+        user = AuthStore().upsert_google_user(
+            google_sub=profile["sub"],
+            email=profile["email"],
+            name=profile["name"],
+            avatar_url=profile.get("picture"),
+        )
+    except Exception as exc:
+        logger.warning("Google OAuth callback error: %s", exc)
+        return RedirectResponse(url="/niveshak#/auth?auth_error=google_login_failed", status_code=302)
+
+    token = create_access_token({"sub": user["id"], "provider": user["auth_provider"]})
+    resp = RedirectResponse(url="/niveshak#/home", status_code=302)
+    _set_session_cookie(resp, token)
+    return resp
+
+
+@app.get("/api/v1/auth/me", response_model=AuthUser, tags=["Auth"])
+def get_auth_me(request: Request) -> AuthUser:
+    """Return currently authenticated user profile from session cookie or Bearer token."""
+    user = _extract_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return AuthUser(**user)
+
+
+@app.post("/api/v1/auth/logout", tags=["Auth"])
+def post_auth_logout(response: Response) -> Dict[str, str]:
+    """Clear the browser session cookie."""
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"status": "signed_out"}
 
 
 
