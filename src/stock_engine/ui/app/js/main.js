@@ -1,7 +1,7 @@
 // Niveshak terminal: shell (sidebar, session bar, footer), router, data refresh.
 
-import { $, html, setHTML, icon, store, debounce, hideTip, shortDate } from './util.js';
-import { app, actions, on, hooks, saveSettings, go } from './state.js';
+import { $, html, setHTML, icon, store, debounce, hideTip, shortDate, toast } from './util.js';
+import { app, actions, on, hooks, saveSettings, setAuthSession, go } from './state.js';
 import { api } from './api.js';
 import { mountRibbon } from './charts.js';
 import { openModal, closeModal } from './components.js';
@@ -13,8 +13,9 @@ import * as learn from './views/learn.js';
 import * as community from './views/community.js';
 import * as feedback from './views/feedback.js';
 import * as settings from './views/settings.js';
+import * as auth from './views/auth.js';
 
-const VIEWS = { home, flow, journal, learn, community, feedback, settings };
+const VIEWS = { home, flow, journal, learn, community, feedback, settings, auth };
 
 const NAV = [
   { group: 'Markets', items: [
@@ -89,10 +90,20 @@ function renderSide() {
         <button class="theme-btn${theme === 'light' ? ' is-active' : ''}" data-action="set-theme" data-theme="light" aria-pressed="${theme === 'light'}" title="Light theme">${icon('sun', { size: 16 })}<span class="side-text">Light</span></button>
         <button class="theme-btn${theme === 'dark' ? ' is-active' : ''}" data-action="set-theme" data-theme="dark" aria-pressed="${theme === 'dark'}" title="Dark theme">${icon('moon', { size: 16 })}<span class="side-text">Dark</span></button>
       </div>
-      <a class="user" href="#/settings" title="${app.settings.name}">
-        <span class="avatar" aria-hidden="true">${(app.settings.name || 'N').trim().charAt(0).toUpperCase()}</span>
-        <span class="side-text"><b>${app.settings.name}</b><span>This device only</span></span>
-      </a>
+      ${app.user
+        ? html`
+          <div class="user-auth-row">
+            <a class="user" href="#/settings" title="${app.user.email || app.user.mobile || app.user.name}">
+              <span class="avatar" aria-hidden="true">${(app.user.name || 'N').trim().charAt(0).toUpperCase()}</span>
+              <span class="side-text"><b>${app.user.name}</b><span>${app.user.email || app.user.mobile || 'Signed in'}</span></span>
+            </a>
+            <button class="link-btn side-text user-signout" data-action="logout" title="Sign out">Sign out</button>
+          </div>`
+        : html`
+          <a class="user user-login-cta" href="#/auth" title="Sign in or register for free">
+            <span class="avatar" aria-hidden="true">+</span>
+            <span class="side-text"><b>Sign in / Register</b><span>Google or Gmail/Mobile OTP</span></span>
+          </a>`}
     </div>`);
   $('#app').classList.toggle('is-collapsed', ui.collapsed);
 }
@@ -129,8 +140,10 @@ function renderTop() {
       <div class="top-tools">
         <button class="search-btn" data-action="open-palette">${icon('search', { size: 16 })}<span>Search</span><kbd>Ctrl K</kbd></button>
         <button class="chip chip-note" data-action="about-data" id="data-chip"></button>
+        <a class="top-auth-btn" id="top-auth-btn" href="#/auth"></a>
       </div>`);
   }
+  setHTML($('#top-auth-btn'), app.user ? html`${app.user.name}` : 'Login / Register');
   setHTML($('#session-state'), html`
     <span class="pulse ${state.dot}" aria-hidden="true"></span>
     <span class="session-text"><b>${state.title}</b><span>${sub}</span></span>`);
@@ -202,6 +215,21 @@ async function loadEngine() {
   if (app.route.name === 'settings') renderView();
 }
 
+async function loadAuth() {
+  try {
+    app.authProviders = await api.authProviders();
+  } catch (error) { /* ignore */ }
+  try {
+    const user = await api.me();
+    setAuthSession(user);
+    renderSide();
+    renderTop();
+    if (app.route.name === 'home' || app.route.name === 'auth') renderView();
+  } catch (error) {
+    if (error.status === 401) setAuthSession(null);
+  }
+}
+
 function schedule() {
   clearInterval(ui.timer);
   const seconds = Number(app.settings.refreshSec);
@@ -218,9 +246,12 @@ function schedule() {
 // ---------------------------------------------------------------- router
 
 function parseRoute() {
-  const parts = window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const rawHash = window.location.hash.replace(/^#\/?/, '');
+  const [rawPath, rawQuery = ''] = rawHash.split('?');
+  const parts = rawPath.split('/').filter(Boolean);
   const name = VIEWS[parts[0]] ? parts[0] : null;
-  return name ? { name, arg: parts[1] ? decodeURIComponent(parts[1]) : null } : null;
+  const query = Object.fromEntries(new URLSearchParams(rawQuery));
+  return name ? { name, arg: parts[1] ? decodeURIComponent(parts[1]) : null, query } : null;
 }
 
 function renderView() {
@@ -357,10 +388,20 @@ on('about-data', () => {
     <p class="muted">Not investment advice. Market session hours: 09:30 to 15:30 IST, Monday to Friday; website stays available 24/7.</p>`);
 });
 
+on('logout', async () => {
+  try { await api.logout(); } catch (error) { /* ignore */ }
+  setAuthSession(null);
+  renderSide();
+  renderTop();
+  toast('Signed out');
+  if (app.route.name === 'auth' || app.route.name === 'home') renderView();
+});
+
 hooks.refresh = refresh;
 hooks.rerender = renderView;
 hooks.openStock = (symbol) => stock.open(symbol);
 hooks.renderSide = renderSide;
+hooks.renderTop = renderTop;
 hooks.applyTheme = applyTheme;
 hooks.reschedule = schedule;
 
@@ -409,4 +450,5 @@ renderFoot();
 navigate();
 refresh();
 loadEngine();
+loadAuth();
 schedule();
