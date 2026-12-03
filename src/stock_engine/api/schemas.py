@@ -200,3 +200,52 @@ class CopilotOverlayResponse(BaseModel):
     broker_compatibility: List[str]
 
 
+class AuthProvidersResponse(BaseModel):
+    google_enabled: bool
+    gmail_smtp_enabled: bool
+    sms_enabled: bool
+    dev_mode: bool
+
+
+class AuthUser(BaseModel):
+    id: str
+    name: str
+    email: Optional[str] = None
+    mobile: Optional[str] = None
+    avatar_url: Optional[str] = None
+    auth_provider: str
+    created_at: str
+    last_login_at: str
+
+
+class OtpRequestPayload(BaseModel):
+    channel: str = Field(..., description="'email' or 'mobile'")
+    identifier: str = Field(..., description="Gmail/email address or 10-digit / +91 mobile number")
+    purpose: str = Field("login", description="'login' or 'register'")
+    name: Optional[str] = Field(None, description="Display name when registering")
+
+
+class OtpRequestResponse(BaseModel):
+    status: str
+    channel: str
+    identifier: str
+    delivered: bool
+    dev_mode: bool
+    dev_otp: Optional[str] = None
+    expires_in_sec: int
+    message: str
+
+
+class OtpVerifyPayload(BaseModel):
+    channel: str
+    identifier: str
+    code: str
+    name: Optional[str] = None
+
+
+class AuthSessionResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: AuthUser
+
+
