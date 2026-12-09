@@ -103,6 +103,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def _no_cache_ui_assets(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/ui/") or path in {"/", "/niveshak", "/orderblock", "/app"}:
+        response.headers["Cache-Control"] = "no-store, must-revalidate"
+    return response
+
 # Static assets for Niveshak Web Terminal
 ui_app_dir = Path(__file__).parent.parent / "ui" / "app"
 if ui_app_dir.exists():
@@ -588,7 +597,10 @@ def serve_orderblock_app():
     """Serves the standalone Niveshak market terminal."""
     ui_app_index = Path(__file__).parent.parent / "ui" / "app" / "index.html"
     if ui_app_index.exists():
-        return HTMLResponse(content=ui_app_index.read_text(encoding="utf-8"))
+        return HTMLResponse(
+            content=ui_app_index.read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-store, must-revalidate"},
+        )
     html_file = Path(__file__).parent.parent / "ui" / "orderblock.html"
     if html_file.exists():
         return HTMLResponse(content=html_file.read_text(encoding="utf-8"))
