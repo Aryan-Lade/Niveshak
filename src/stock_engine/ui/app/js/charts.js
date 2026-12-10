@@ -407,42 +407,112 @@ export function mountStrip(el, stocks, sectors, onOpen) {
 
 // ---------------------------------------------------------------- flow map (Image 2 Neural Trajectory Fan + Spine)
 
+function smoothSeries(pts, steps = 16) {
+  if (!pts || pts.length <= 2) return pts || [0, 0];
+  const out = [0]; // always originate cleanly from 0% at open
+  const n = pts.length;
+  for (let i = 1; i < steps - 1; i++) {
+    const pos = (i / (steps - 1)) * (n - 1);
+    const lo = Math.max(0, Math.floor(pos) - 2);
+    const hi = Math.min(n - 1, Math.ceil(pos) + 2);
+    let sum = 0;
+    let cnt = 0;
+    for (let k = lo; k <= hi; k++) { sum += pts[k]; cnt++; }
+    out.push(sum / cnt);
+  }
+  out.push(pts[n - 1]);
+  return out;
+}
+
+function catmullRomPath(coords) {
+  if (coords.length < 2) return '';
+  let d = `M${f1(coords[0][0])},${f1(coords[0][1])}`;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const p0 = coords[Math.max(0, i - 1)];
+    const p1 = coords[i];
+    const p2 = coords[i + 1];
+    const p3 = coords[Math.min(coords.length - 1, i + 2)];
+    const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const cp1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const cp2y = p2[1] - (p3[1] - p1[1]) / 6;
+    d += `C${f1(cp1x)},${f1(cp1y)} ${f1(cp2x)},${f1(cp2y)} ${f1(p2[0])},${f1(p2[1])}`;
+  }
+  return d;
+}
+
 /**
- * Left zone of the institutional Flow HUD:
- * 1) Left sector rail with % change badges (click to filter)
- * 2) Multi-stock intraday % trajectories fanning out from 0% across 09:30-15:30
- * 3) Vertical distribution spine with Bullish & Bearish cluster boxes and Bezier filaments
+ * Left zone of the institutional Flow HUD (orderblock.com graph clone):
+ * 1) Top dual-sided breadth strip + Bullish/Bearish totals
+ * 2) Left sector rail with % change pills (click to filter)
+ * 3) Wide smooth multi-stock intraday trajectories fanning from 0% origin
+ * 4) Signature curved crescent density spine + cluster brackets + Bezier filaments
+ * 5) OrderBlock-style hover spotlight + floating stock preview card
  */
 export function mountFlowMap(el, snapshot, selected, onSelect, onOpenStock) {
-  const W = Math.max(440, el.clientWidth || 520);
-  const H = 680;
+  const W = Math.max(600, el.clientWidth || 620);
+  const H = 768;
   const stocks = snapshot.stocks;
   const sectors = snapshot.sectors;
   const meta = snapshot.meta;
+  const breadth = snapshot.breadth;
   const openMin = meta.open_minute ?? 570;
 
-  const railW = 132;
-  const spineX = W - 88;
-  const plotLeft = railW + 14;
-  const plotRight = spineX - 10;
-  const plotW = Math.max(120, plotRight - plotLeft);
-  const yTop = 18;
-  const yBottom = H - 26;
+  const railW = 104;
+  const spineX = W - 106;
+  const plotLeft = 36;
+  const plotRight = spineX - 6;
+  const plotW = Math.max(280, plotRight - plotLeft);
+  const yTop = 58;
+  const yBottom = H - 24;
   const yMid = (yTop + yBottom) / 2;
 
   const maxAbs = Math.max(
-    2.5,
-    Math.min(6.5, ...stocks.map((s) => Math.max(0, ...s.spark.map((v) => Math.abs(v)))))
-  );
-  const yForPct = (val) => yMid - clamp(val / maxAbs, -1, 1) * ((yBottom - yTop) / 2 - 14);
+    2.8,
+    ...stocks.map((s) => Math.max(0, ...s.spark.map((v) => Math.abs(v))))
+  ) * 1.12;
+  const yForPct = (val) => yMid - clamp(val / maxAbs, -0.96, 0.96) * ((yBottom - yTop) / 2 - 12);
 
-  // Subtle horizontal grid + 0% midline + session time labels
-  let grid = `<line class="fh-zero" x1="${plotLeft}" x2="${spineX + 18}" y1="${f1(yMid)}" y2="${f1(yMid)}"/>`;
+  // Top dual-sided breadth histogram strip (3 origin rings + oscillating red/green strip)
+  let topStrip = '';
+  const bins = breadth.histogram || [];
+  const stripX = 42;
+  const stripW = Math.max(240, spineX - 134);
+  const stripBaseY = 26;
+  const maxBin = Math.max(1, ...bins.map((b) => b.count));
+  topStrip += `<line x1="14" x2="36" y1="${stripBaseY}" y2="${stripBaseY}" stroke="rgba(255,77,103,0.65)" stroke-width="1"/>` +
+    `<circle cx="15" cy="${stripBaseY}" r="4.5" fill="none" stroke="rgba(226,232,240,0.5)" stroke-width="1"/><circle cx="15" cy="${stripBaseY}" r="1.8" fill="#ff4d67"/>` +
+    `<circle cx="24" cy="${stripBaseY}" r="3.8" fill="none" stroke="rgba(226,232,240,0.4)" stroke-width="1"/><circle cx="24" cy="${stripBaseY}" r="1.5" fill="#ff4d67"/>` +
+    `<circle cx="32" cy="${stripBaseY}" r="3.2" fill="none" stroke="rgba(226,232,240,0.35)" stroke-width="1"/><circle cx="32" cy="${stripBaseY}" r="1.3" fill="#ff4d67"/>`;
+  if (bins.length) {
+    const bw = stripW / bins.length;
+    topStrip += `<line class="fh-strip-base" x1="${stripX}" x2="${stripX + stripW}" y1="${stripBaseY}" y2="${stripBaseY}"/>`;
+    bins.forEach((b, k) => {
+      const bh = Math.max(2, (b.count / maxBin) * 18);
+      const cls = b.side === 'up' ? 'f-up' : 'f-down';
+      const bx = stripX + k * bw + 1.5;
+      topStrip += b.side === 'up'
+        ? `<rect class="${cls}" opacity="0.9" x="${f1(bx)}" y="${f1(stripBaseY - bh)}" width="${f1(Math.max(2, bw - 3))}" height="${f1(bh)}" rx="1"/>`
+        : `<rect class="${cls}" opacity="0.9" x="${f1(bx)}" y="${f1(stripBaseY)}" width="${f1(Math.max(2, bw - 3))}" height="${f1(Math.min(18, bh))}" rx="1"/>`;
+      if (k % 5 === 0) {
+        topStrip += `<circle class="f-${b.side === 'up' ? 'up' : 'down'}" cx="${f1(bx)}" cy="${stripBaseY}" r="1.6" opacity="0.9"/>`;
+      }
+    });
+  }
+  topStrip += `<text class="fh-top-stat t-up" x="${spineX - 78}" y="20">▲ BULLISH ${breadth.advancing}</text>` +
+    `<text class="fh-top-stat t-down" x="${spineX - 78}" y="35">▼ BEARISH ${breadth.declining}</text>`;
+
+  // Horizontal micro-grid + OrderBlock cyan data-bands + glowing white apex comet at 0%
+  let grid = `<line class="fh-band-blue" x1="${plotLeft}" x2="${spineX}" y1="${f1(yForPct(maxAbs * 0.56))}" y2="${f1(yForPct(maxAbs * 0.56))}"/>` +
+    `<line class="fh-band-blue" x1="${plotLeft}" x2="${spineX}" y1="${f1(yForPct(maxAbs * 0.28))}" y2="${f1(yForPct(maxAbs * 0.28))}"/>` +
+    `<line class="fh-zero" x1="${plotLeft}" x2="${spineX}" y1="${f1(yMid)}" y2="${f1(yMid)}"/>` +
+    `<polygon class="fh-comet-apex" points="${plotLeft},${f1(yMid)} ${plotLeft + 44},${f1(yMid - 1.6)} ${plotLeft + 74},${f1(yMid)} ${plotLeft + 44},${f1(yMid + 1.6)}"/>` +
+    `<circle class="fh-origin" cx="${f1(plotLeft)}" cy="${f1(yMid)}" r="3.8"/>`;
   for (const lvl of [-2, -1, 1, 2]) {
     if (Math.abs(lvl) <= maxAbs) {
       const yy = f1(yForPct(lvl));
       grid += `<line class="fh-grid" x1="${plotLeft}" x2="${plotRight}" y1="${yy}" y2="${yy}"/>` +
-        `<text class="fh-axis" x="${plotLeft + 4}" y="${Number(yy) - 3}">${lvl > 0 ? '+' : '−'}${Math.abs(lvl)}%</text>`;
+        `<text class="fh-axis" x="${plotLeft + 6}" y="${Number(yy) - 3}">${lvl > 0 ? '+' : '−'}${Math.abs(lvl)}%</text>`;
     }
   }
   const openLbl = minuteToLabel(0, openMin);
@@ -450,133 +520,210 @@ export function mountFlowMap(el, snapshot, selected, onSelect, onOpenStock) {
     const m = labelToMinute(label, openMin);
     const xx = plotLeft + (m / Math.max(1, meta.session_minutes)) * plotW;
     const anchor = m === 0 ? 'start' : m >= meta.session_minutes ? 'end' : 'middle';
-    grid += `<text class="fh-axis" x="${f1(xx)}" y="${H - 8}" text-anchor="${anchor}">${label}</text>`;
+    grid += `<text class="fh-axis" x="${f1(xx)}" y="${H - 7}" text-anchor="${anchor}">${label}</text>`;
   }
 
-  // Left vertical glowing bull/bear rail + clickable sector badges
-  let rail = `<line class="fh-rail-up" x1="${railW + 4}" x2="${railW + 4}" y1="${yTop}" y2="${f1(yMid - 4)}"/>` +
-    `<line class="fh-rail-down" x1="${railW + 4}" x2="${railW + 4}" y1="${f1(yMid + 4)}" y2="${yBottom}"/>`;
+  // Far-left vertical bull/bear rail + subtle clickable sector pills tucked over left canvas edge
+  let rail = `<line class="fh-rail-up" x1="16" x2="16" y1="${yTop}" y2="${f1(yMid - 6)}"/>` +
+    `<circle cx="16" cy="${f1(yMid)}" r="2.2" fill="#edf2f9"/>` +
+    `<line class="fh-rail-down" x1="16" x2="16" y1="${f1(yMid + 6)}" y2="${yBottom}"/>`;
   const secStep = (yBottom - yTop) / Math.max(1, sectors.length);
   sectors.forEach((sec, idx) => {
     const cy = yTop + (idx + 0.5) * secStep;
     const dir = sec.change_pct > 0.05 ? 'up' : sec.change_pct < -0.05 ? 'down' : 'flat';
     const isPicked = selected && selected.type === 'sector' && selected.key === sec.name;
-    const shortName = sec.name.length > 13 ? sec.name.slice(0, 12) + '…' : sec.name;
+    const shortName = sec.name.length > 12 ? sec.name.slice(0, 11) + '…' : sec.name;
     rail += `<g class="fh-sec${isPicked ? ' is-picked' : ''}" data-sector="${esc(sec.name)}" tabindex="0" role="button">` +
-      `<rect class="fh-sec-hit" x="2" y="${f1(cy - secStep / 2)}" width="${railW}" height="${f1(secStep)}" rx="4"/>` +
-      `<text class="fh-sec-name" x="${railW - 44}" y="${f1(cy + 3.5)}" text-anchor="end">${esc(shortName)}</text>` +
-      `<rect class="fh-sec-pill f-pill-${dir}" x="${railW - 40}" y="${f1(cy - 7)}" width="38" height="14" rx="3"/>` +
-      `<text class="fh-sec-pct t-${dir}" x="${railW - 21}" y="${f1(cy + 3)}" text-anchor="middle">${sec.change_pct >= 0 ? '+' : '−'}${Math.abs(sec.change_pct).toFixed(1)}%</text>` +
+      `<rect class="fh-sec-hit" x="22" y="${f1(cy - secStep / 2)}" width="${railW - 4}" height="${f1(secStep)}" rx="4"/>` +
+      `<text class="fh-sec-name" x="80" y="${f1(cy + 3.5)}" text-anchor="end">${esc(shortName)}</text>` +
+      `<rect class="fh-sec-pill f-pill-${dir}" x="83" y="${f1(cy - 6.5)}" width="35" height="13" rx="3"/>` +
+      `<text class="fh-sec-pct t-${dir}" x="100.5" y="${f1(cy + 3)}" text-anchor="middle">${sec.change_pct >= 0 ? '+' : '−'}${Math.abs(sec.change_pct).toFixed(1)}%</text>` +
       `</g>`;
   });
 
-  // Plot all stock trajectories across session
-  const len = Math.max(2, stocks[0]?.spark?.length || 2);
+  // Smooth wide sweeping trajectories across session
   const xEnd = plotLeft + (meta.minute / Math.max(1, meta.session_minutes)) * plotW;
+  const spanX = Math.max(40, xEnd - plotLeft);
   let paths = '';
   const endpoints = [];
 
   stocks.forEach((s, idx) => {
-    const pts = s.spark && s.spark.length ? s.spark : [0, s.change_pct];
+    const rawSpark = s.spark && s.spark.length ? s.spark : [0, s.change_pct];
+    const smooth = smoothSeries(rawSpark, 16);
+    const denom = Math.max(1, smooth.length - 1);
+    const coords = smooth.map((v, k) => {
+      const t = k / denom;
+      // Progressive trumpet opening envelope from 0% origin without flat clamping
+      const shaped = k === 0 ? 0 : v * Math.pow(t, 0.35);
+      return [plotLeft + t * spanX, yForPct(shaped)];
+    });
     const dir = s.bias === 'choppy' ? 'flat' : s.change_pct >= 0 ? 'up' : 'down';
-    const d = pts.map((v, k) => {
-      const xx = plotLeft + (k / Math.max(1, pts.length - 1)) * (xEnd - plotLeft);
-      const yy = yForPct(v);
-      return `${k ? 'L' : 'M'}${f1(xx)},${f1(yy)}`;
-    }).join('');
-    const finalY = yForPct(pts[pts.length - 1]);
+    const d = catmullRomPath(coords);
+    const finalY = coords[coords.length - 1][1];
     const matchSel = !selected
       || (selected.type === 'sector' && s.sector === selected.key)
       || (selected.type === 'buildup' && s.buildup === selected.key)
       || (selected.type === 'bias' && s.bias === selected.key);
     const dim = selected && !matchSel ? ' is-dim' : '';
     const strong = s.score >= 55 ? ' is-strong' : '';
-    paths += `<path class="fh-traj fh-traj-${dir}${strong}${dim}" data-i="${idx}" d="${d}"/>`;
+    paths += `<path class="fh-traj fh-traj-${dir}${strong}${dim}" data-i="${idx}" data-sym="${esc(s.symbol)}" d="${d}"/>`;
     endpoints.push({ s, dir, y: finalY });
   });
 
-  // Vertical distribution spine + cluster frames + Bezier filaments to matrix columns
+  // Vertical glowing spine + dotted interior scanlines + right crescent lens curtain
   const bullPts = endpoints.filter((e) => e.dir === 'up');
   const bearPts = endpoints.filter((e) => e.dir === 'down');
-  const bullTop = bullPts.length ? Math.min(...bullPts.map((e) => e.y)) - 8 : yTop + 20;
-  const bullBot = bullPts.length ? Math.max(...bullPts.map((e) => e.y)) + 8 : yMid - 40;
-  const bearTop = bearPts.length ? Math.min(...bearPts.map((e) => e.y)) - 8 : yMid + 40;
-  const bearBot = bearPts.length ? Math.max(...bearPts.map((e) => e.y)) + 8 : yBottom - 20;
+  const bullTop = bullPts.length ? Math.min(...bullPts.map((e) => e.y)) - 8 : yTop + 18;
+  const bullBot = bullPts.length ? Math.max(...bullPts.map((e) => e.y)) + 8 : yMid - 46;
+  const bearTop = bearPts.length ? Math.min(...bearPts.map((e) => e.y)) - 8 : yMid + 46;
+  const bearBot = bearPts.length ? Math.max(...bearPts.map((e) => e.y)) + 8 : yBottom - 18;
 
   let spine = `<line class="fh-spine" x1="${spineX}" x2="${spineX}" y1="${yTop}" y2="${yBottom}"/>`;
-  // Bullish cluster frame
-  const bBoxH = Math.max(38, Math.min(yMid - yTop - 16, bullBot - bullTop));
+  const rungCount = 112;
+  const rungStep = (yBottom - yTop) / rungCount;
+  const halfH = (yBottom - yTop) / 2;
+  const crescentPts = [];
+  for (let r = 0; r < rungCount; r++) {
+    const ry = yTop + (r + 0.5) * rungStep;
+    const normDist = Math.abs(ry - yMid) / Math.max(1, halfH); // 0 at center, 1 at top/bottom
+    const inBand = endpoints.filter((e) => Math.abs(e.y - ry) <= rungStep * 1.5).length;
+    const crescent = 6 + 34 * Math.pow(normDist, 1.45);
+    const barLen = clamp(crescent + inBand * 1.0, 6, 44);
+    const leftLen = clamp(24 + (1 - normDist) * 140 + inBand * 22, 28, plotW * 0.72);
+    const cls = ry <= yMid ? 'fh-rung-up' : 'fh-rung-down';
+    spine += `<line class="fh-scan ${cls}" x1="${f1(spineX - leftLen)}" x2="${spineX}" y1="${f1(ry)}" y2="${f1(ry)}"/>` +
+      `<line class="fh-rung ${cls}" x1="${spineX}" x2="${f1(spineX + barLen)}" y1="${f1(ry)}" y2="${f1(ry)}"/>`;
+    crescentPts.push([spineX + barLen, ry]);
+  }
+  if (crescentPts.length > 2) {
+    spine += `<path class="fh-crescent-edge" d="${catmullRomPath(crescentPts)}"/>`;
+  }
+
+  // Open OrderBlock [ ] corner brackets for Bullish and Bearish clusters
+  const bBoxH = Math.max(54, Math.min(yMid - yTop - 18, bullBot - bullTop));
   const bBoxY = clamp(bullTop, yTop + 4, yMid - bBoxH - 12);
+  const bxL = spineX - 8;
+  const bxR = spineX + 32;
   spine += `<g class="fh-cluster" data-bias="bullish" tabindex="0" role="button">` +
-    `<rect class="fh-box fh-box-up" x="${spineX - 10}" y="${f1(bBoxY)}" width="24" height="${f1(bBoxH)}" rx="4"/>` +
-    `<text class="fh-box-lbl t-up" x="${spineX + 2}" y="${f1(bBoxY - 5)}" text-anchor="middle">${bullPts.length}</text>` +
+    `<rect class="fh-box fh-box-up" x="${bxL}" y="${f1(bBoxY)}" width="${bxR - bxL}" height="${f1(bBoxH)}" rx="2"/>` +
+    `<path class="fh-bracket-up" d="M${bxL + 8},${f1(bBoxY)}H${bxL}V${f1(bBoxY + bBoxH)}H${bxL + 8} M${bxR - 8},${f1(bBoxY)}H${bxR}V${f1(bBoxY + bBoxH)}H${bxR - 8}"/>` +
+    `<text class="fh-box-lbl t-up" x="${(bxL + bxR) / 2}" y="${f1(bBoxY - 6)}" text-anchor="middle">${bullPts.length}</text>` +
     `</g>`;
-  // Bearish cluster frame
-  const rBoxH = Math.max(38, Math.min(yBottom - yMid - 16, bearBot - bearTop));
+
+  const rBoxH = Math.max(54, Math.min(yBottom - yMid - 18, bearBot - bearTop));
   const rBoxY = clamp(bearTop, yMid + 12, yBottom - rBoxH - 4);
   spine += `<g class="fh-cluster" data-bias="bearish" tabindex="0" role="button">` +
-    `<rect class="fh-box fh-box-down" x="${spineX - 10}" y="${f1(rBoxY)}" width="24" height="${f1(rBoxH)}" rx="4"/>` +
-    `<text class="fh-box-lbl t-down" x="${spineX + 2}" y="${f1(rBoxY + rBoxH + 12)}" text-anchor="middle">${bearPts.length}</text>` +
+    `<rect class="fh-box fh-box-down" x="${bxL}" y="${f1(rBoxY)}" width="${bxR - bxL}" height="${f1(rBoxH)}" rx="2"/>` +
+    `<path class="fh-bracket-down" d="M${bxL + 8},${f1(rBoxY)}H${bxL}V${f1(rBoxY + rBoxH)}H${bxL + 8} M${bxR - 8},${f1(rBoxY)}H${bxR}V${f1(rBoxY + rBoxH)}H${bxR - 8}"/>` +
+    `<text class="fh-box-lbl t-down" x="${(bxL + bxR) / 2}" y="${f1(rBoxY + rBoxH + 12)}" text-anchor="middle">${bearPts.length}</text>` +
     `</g>`;
 
-  // Bezier filaments connecting clusters -> 4 matrix rows on right edge
+  // Bezier filaments connecting crescent curtain -> 6 matrix rows per half + white S-curve comet
   let fibers = '';
-  const rightX = W - 4;
-  const mx = (spineX + 14 + rightX) / 2;
-  const bullTargets = [yTop + 42, yTop + 115, yTop + 190, yTop + 265];
+  const rightX = W - 2;
+  const startFx = spineX + 32;
+  const mx = (startFx + rightX) / 2;
+  const bullTargets = [yTop + 26, yTop + 88, yTop + 150, yTop + 212, yTop + 274, yTop + 334];
   bullTargets.forEach((ty, k) => {
     const sy = bBoxY + ((k + 0.5) / bullTargets.length) * bBoxH;
-    fibers += `<path class="fh-fiber fh-fiber-up" d="M${spineX + 14},${f1(sy)}C${f1(mx)},${f1(sy)} ${f1(mx)},${f1(ty)} ${rightX},${f1(ty)}"/>` +
-      `<circle class="fh-node f-up" cx="${rightX}" cy="${f1(ty)}" r="3"/>`;
+    fibers += `<path class="fh-fiber fh-fiber-up" d="M${startFx},${f1(sy)}C${f1(mx)},${f1(sy)} ${f1(mx)},${f1(ty)} ${rightX},${f1(ty)}"/>` +
+      `<circle class="fh-node f-up" cx="${rightX - 18}" cy="${f1((sy + ty) / 2)}" r="1.5"/>` +
+      `<circle class="fh-node f-up" cx="${rightX}" cy="${f1(ty)}" r="2.5"/>`;
   });
-  const bearTargets = [yMid + 48, yMid + 120, yMid + 195, yMid + 270];
+  const bearTargets = [yMid + 26, yMid + 88, yMid + 150, yMid + 212, yMid + 274, yMid + 334];
   bearTargets.forEach((ty, k) => {
     const sy = rBoxY + ((k + 0.5) / bearTargets.length) * rBoxH;
-    fibers += `<path class="fh-fiber fh-fiber-down" d="M${spineX + 14},${f1(sy)}C${f1(mx)},${f1(sy)} ${f1(mx)},${f1(ty)} ${rightX},${f1(ty)}"/>` +
-      `<circle class="fh-node f-down" cx="${rightX}" cy="${f1(ty)}" r="3"/>`;
+    fibers += `<path class="fh-fiber fh-fiber-down" d="M${startFx},${f1(sy)}C${f1(mx)},${f1(sy)} ${f1(mx)},${f1(ty)} ${rightX},${f1(ty)}"/>` +
+      `<circle class="fh-node f-down" cx="${rightX - 20}" cy="${f1((sy + ty) / 2)}" r="1.5"/>` +
+      `<circle class="fh-node f-down" cx="${rightX}" cy="${f1(ty)}" r="2.6"/>`;
   });
-  // Centerline bridge pulse
-  fibers += `<path class="fh-fiber-mid" d="M${spineX},${f1(yMid)}L${rightX},${f1(yMid)}"/>` +
-    `<circle class="fh-node-mid" cx="${spineX + 14}" cy="${f1(yMid)}" r="3.5"/>`;
+  const midCx = (spineX + rightX) / 2;
+  fibers += `<path class="fh-fiber-mid" d="M${spineX - 26},${f1(yMid)}H${spineX + 28}C${f1(midCx)},${f1(yMid)} ${f1(midCx)},${f1(yMid - 12)} ${rightX},${f1(yMid - 12)}"/>` +
+    `<ellipse class="fh-comet" cx="${spineX - 18}" cy="${f1(yMid)}" rx="8" ry="1.8"/>` +
+    `<circle class="fh-node-mid" cx="${spineX}" cy="${f1(yMid)}" r="2.8"/>` +
+    `<circle class="fh-node-mid" cx="${spineX + 28}" cy="${f1(yMid)}" r="3.2"/>`;
 
-  // Terminal dots on spine
+  // Terminal dots along spine + target spotlight ring (hidden until hover)
   let dots = '';
   endpoints.forEach((e, idx) => {
-    dots += `<circle class="fh-dot f-${e.dir}" data-i="${idx}" cx="${f1(xEnd)}" cy="${f1(e.y)}" r="${e.s.score >= 60 ? 2.6 : 1.7}"/>`;
+    dots += `<circle class="fh-dot f-${e.dir}" data-i="${idx}" cx="${f1(xEnd)}" cy="${f1(e.y)}" r="${e.s.score >= 60 ? 2.4 : 1.5}"/>`;
   });
+  const targetMarker = `<g id="fh-target" visibility="hidden">` +
+    `<line class="fh-target-line" x1="${f1(xEnd)}" x2="${f1(spineX + 40)}" y1="0" y2="0"/>` +
+    `<circle class="fh-target-ring" cx="${f1(spineX + 40)}" cy="0" r="6"/>` +
+    `<circle class="fh-target-core" cx="${f1(spineX + 40)}" cy="0" r="2.4"/></g>`;
 
   el.innerHTML = `<svg class="chart flow-fan" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Intraday trajectories and flow distribution for ${stocks.length} NSE stocks">` +
-    grid + rail + paths + spine + fibers + dots + `</svg>`;
+    topStrip + grid + paths + rail + spine + fibers + dots + targetMarker + `</svg>`;
 
   const svg = el.firstChild;
+  const targetEl = svg.querySelector('#fh-target');
+  const clearHot = (keepTip = false) => {
+    svg.classList.remove('has-hot');
+    for (const p of svg.querySelectorAll('.fh-traj.is-hot')) p.classList.remove('is-hot');
+    targetEl.setAttribute('visibility', 'hidden');
+    if (!keepTip) hideTip();
+  };
+  const highlightIndex = (idx) => {
+    if (idx < 0 || idx >= stocks.length) { clearHot(true); return; }
+    svg.classList.add('has-hot');
+    for (const p of svg.querySelectorAll('.fh-traj.is-hot')) p.classList.remove('is-hot');
+    const match = svg.querySelector(`.fh-traj[data-i="${idx}"]`);
+    if (match) match.classList.add('is-hot');
+    const ep = endpoints[idx];
+    if (ep) {
+      const line = targetEl.querySelector('.fh-target-line');
+      line.setAttribute('y1', f1(ep.y));
+      line.setAttribute('y2', f1(ep.y));
+      targetEl.querySelector('.fh-target-ring').setAttribute('cy', f1(ep.y));
+      targetEl.querySelector('.fh-target-core').setAttribute('cy', f1(ep.y));
+      targetEl.setAttribute('visibility', 'visible');
+    }
+  };
+  el._highlightSymbol = (symbol) => {
+    if (!symbol) { clearHot(true); return; }
+    highlightIndex(stocks.findIndex((st) => st.symbol === symbol));
+  };
+
   svg.addEventListener('pointermove', (event) => {
     const traj = event.target.closest('.fh-traj, .fh-dot');
     const secEl = event.target.closest('.fh-sec');
     const clus = event.target.closest('.fh-cluster');
     if (traj) {
-      const s = stocks[Number(traj.dataset.i)];
-      for (const p of svg.querySelectorAll('.fh-traj.is-hot')) p.classList.remove('is-hot');
-      const match = svg.querySelector(`.fh-traj[data-i="${traj.dataset.i}"]`);
-      if (match) match.classList.add('is-hot');
+      const idx = Number(traj.dataset.i);
+      const s = stocks[idx];
+      highlightIndex(idx);
+      const up = s.change_pct >= 0;
       showTip(
-        html`<strong>${s.symbol} · ${s.name}</strong><span>${inr(s.ltp)} (${pct(s.change_pct)})</span><span>${s.sector} · ${s.buildup_label}</span><span class="tip-hint">Click to open chart</span>`,
+        html`<div class="ob-tip">
+          <div class="ob-tip-head">
+            <div><strong>${s.symbol}</strong><span class="sub">${s.name}</span></div>
+            ${sparkline(s.spark, { width: 72, height: 22 })}
+          </div>
+          <div class="ob-tip-price"><b>${inr(s.ltp)}</b><span class="${up ? 't-up' : 't-down'}">${pct(s.change_pct)}</span></div>
+          <dl class="ob-tip-grid">
+            <div><dt>SECTOR</dt><dd>${s.sector}</dd></div>
+            <div><dt>OI</dt><dd>${pct(s.oi_change_pct, 1)}</dd></div>
+            <div><dt>VOL</dt><dd>${s.volume_ratio.toFixed(1)}×</dd></div>
+            <div><dt>RANK</dt><dd>#${s.rank || idx + 1} · ${s.score}/100</dd></div>
+          </dl>
+          <div class="ob-tip-foot"><span>${s.buildup_label}</span><span class="t-up">Inspect stock →</span></div>
+        </div>`,
         event.clientX, event.clientY
       );
     } else if (secEl) {
+      clearHot();
       const sec = sectors.find((x) => x.name === secEl.dataset.sector);
       if (sec) showTip(html`<strong>${sec.name}</strong><span>${pct(sec.change_pct)} · ${sec.advancing}/${sec.count} up</span><span class="tip-hint">Click to filter stocks</span>`, event.clientX, event.clientY);
     } else if (clus) {
+      clearHot();
       const b = clus.dataset.bias;
       showTip(html`<strong>${b === 'bullish' ? 'Bullish cluster' : 'Bearish cluster'}</strong><span class="tip-hint">Click to filter ${b} stocks</span>`, event.clientX, event.clientY);
     } else {
-      for (const p of svg.querySelectorAll('.fh-traj.is-hot')) p.classList.remove('is-hot');
-      hideTip();
+      clearHot();
     }
   });
-  svg.addEventListener('pointerleave', () => {
-    for (const p of svg.querySelectorAll('.fh-traj.is-hot')) p.classList.remove('is-hot');
-    hideTip();
-  });
+  svg.addEventListener('pointerleave', clearHot);
   svg.addEventListener('click', (event) => {
     const traj = event.target.closest('.fh-traj, .fh-dot');
     if (traj && onOpenStock) {
@@ -635,24 +782,32 @@ export function miniLevelChart(row) {
     out += `<rect class="mc-zone mc-zone-${dir}" x="${pad.left}" y="${f1(zy0)}" width="${plotW}" height="${f1(Math.max(2, zy1 - zy0))}" rx="2"/>`;
   }
 
-  // Pivot lines inside visible range
+  // Pivot lines inside visible range (amber/gold guides matching OrderBlock Hero chart)
   const levelDefs = bull ? [['r2', 'R2'], ['r1', 'R1'], ['s1', 'S1']] : [['r1', 'R1'], ['s1', 'S1'], ['s2', 'S2']];
   for (const [k, lbl] of levelDefs) {
     const val = lv[k];
     if (val && val >= lo && val <= hi) {
       const yy = f1(y(val));
-      out += `<line class="mc-lvl" x1="${pad.left}" x2="${pad.left + plotW}" y1="${yy}" y2="${yy}"/>` +
-        `<text class="mc-lbl" x="${pad.left + plotW + 4}" y="${Number(yy) + 3}">${lbl}</text>`;
+      const isTrigger = k === 's1' || k === 'r1';
+      out += `<line class="${isTrigger ? 'mc-lvl-amber' : 'mc-lvl'}" x1="${pad.left}" x2="${pad.left + plotW}" y1="${yy}" y2="${yy}"/>` +
+        `<text class="${isTrigger ? 'mc-lbl-amber' : 'mc-lbl'}" x="${pad.left + plotW + 4}" y="${Number(yy) + 3}">${lbl}</text>`;
     }
   }
+  if (zone && zone.state !== 'broken') {
+    const zMid = f1(y((zone.low + zone.high) / 2));
+    out += `<text class="mc-lbl" x="${pad.left + plotW + 4}" y="${Number(zMid) + 2}">Z</text>`;
+  }
 
-  // Area + price path
+  // Area + price path + glowing white target ring
   const line = prices.map((p, i) => `${i ? 'L' : 'M'}${f1(x(i))},${f1(y(p))}`).join('');
   const area = `${line}L${f1(x(prices.length - 1))},${f1(pad.top + plotH)}L${f1(x(0))},${f1(pad.top + plotH)}Z`;
+  const lastX = x(prices.length - 1);
   const lastY = y(prices[prices.length - 1]);
   out += `<path class="mc-area mc-area-${dir}" d="${area}"/>` +
     `<path class="mc-line s-${dir}" d="${line}"/>` +
-    `<circle class="f-${dir}" cx="${f1(x(prices.length - 1))}" cy="${f1(lastY)}" r="2.8"/>`;
+    `<line class="mc-live-guide" x1="${f1(lastX)}" x2="${W - 4}" y1="${f1(lastY)}" y2="${f1(lastY)}"/>` +
+    `<circle class="mc-live-ring" cx="${f1(lastX)}" cy="${f1(lastY)}" r="4.8"/>` +
+    `<circle class="mc-live-core" cx="${f1(lastX)}" cy="${f1(lastY)}" r="2"/>`;
 
   return raw(`<svg class="mini-lvl-chart" viewBox="0 0 ${W} ${H}" aria-hidden="true">${out}</svg>`);
 }
