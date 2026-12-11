@@ -257,6 +257,8 @@ function parseRoute() {
 function renderView() {
   const root = $('#view');
   const view = VIEWS[app.route.name];
+  const isFlowMap = app.route.name === 'flow' && (!app.route.arg || app.route.arg === 'map');
+  if (!isFlowMap) $('#app').classList.remove('is-flow-wide', 'is-flow-map');
   hideTip();
   view.render(root, app.route);
 }
