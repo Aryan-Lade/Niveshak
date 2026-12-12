@@ -17,8 +17,74 @@ const TABS = [
 const view = {
   filter: null,                       // { type: 'sector' | 'buildup' | 'bias', key, label }
   query: '',
+  wide: false,
+  autoFit: true,
   table: { sort: { key: 'score', dir: -1 }, limit: 25 },
 };
+
+const HUD_BASE_W = 1440;
+const HUD_BASE_H = 774;
+let hudObserver = null;
+let hudListenersBound = false;
+let hudRaf = 0;
+
+function scheduleFitFlowHud() {
+  if (hudRaf) cancelAnimationFrame(hudRaf);
+  hudRaf = requestAnimationFrame(() => {
+    hudRaf = 0;
+    fitFlowHud();
+  });
+}
+
+function fitFlowHud() {
+  const viewport = $('#flow-hud-viewport');
+  const stage = $('#flow-hud-stage');
+  const hud = $('#flow-hud');
+  const badge = $('#flow-fit-badge');
+  if (!viewport || !stage || !hud) return;
+
+  const availW = viewport.clientWidth;
+  if (!view.autoFit || availW <= 720) {
+    stage.style.width = '';
+    stage.style.height = '';
+    hud.style.width = '';
+    hud.style.transform = '';
+    viewport.classList.remove('is-autoscaled');
+    if (badge) badge.textContent = availW <= 720 ? 'Stacked' : '1:1';
+    return;
+  }
+
+  const rect = viewport.getBoundingClientRect();
+  const topOffset = rect.top > 24 && rect.top < 360 ? rect.top : 184;
+  const availH = Math.max(420, window.innerHeight - topOffset - 18);
+  const scaleW = availW / HUD_BASE_W;
+  const scaleH = availH / HUD_BASE_H;
+  const scale = Math.max(0.42, Math.min(2.6, Math.min(scaleW, scaleH)));
+  const designW = Math.min(1760, Math.max(HUD_BASE_W, Math.floor(availW / scale)));
+
+  stage.style.width = `${Math.round(designW * scale)}px`;
+  stage.style.height = `${Math.round(HUD_BASE_H * scale)}px`;
+  hud.style.width = `${designW}px`;
+  hud.style.transform = `scale(${scale.toFixed(4)})`;
+  viewport.classList.add('is-autoscaled');
+  if (badge) badge.textContent = `${Math.round(scale * 100)}%`;
+}
+
+function bindHudResize() {
+  const viewport = $('#flow-hud-viewport');
+  if (!viewport) return;
+  if (typeof ResizeObserver !== 'undefined') {
+    if (hudObserver) hudObserver.disconnect();
+    hudObserver = new ResizeObserver(scheduleFitFlowHud);
+    hudObserver.observe(viewport);
+  }
+  if (!hudListenersBound) {
+    hudListenersBound = true;
+    window.addEventListener('resize', scheduleFitFlowHud, { passive: true });
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', scheduleFitFlowHud, { passive: true });
+  }
+  scheduleFitFlowHud();
+}
 
 /** Set from elsewhere (Home sector rows, search palette) before navigating here. */
 export function setFilter(filter) {
@@ -127,78 +193,128 @@ function pickMatrixStocks(snap, side, needed = 15) {
 
 function starDots(score) {
   const stars = Math.max(1, Math.min(5, Math.round((score || 20) / 20)));
-  return raw(`<span class="mx-stars" aria-label="${stars} of 5">${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}</span>`);
+  const dots = Array.from({ length: 5 }, (_, k) => `<i class="${k < stars ? 'is-on' : ''}"></i>`).join('');
+  return raw(`<span class="mx-dots" aria-label="${stars} of 5">${dots}</span>`);
 }
 
-function matrixTile(s, side, featured = false) {
+function orderProfileBars(s, rows = 6) {
+  const up = s.bias === 'bullish' || s.change_pct >= 0;
+  const spark = s.spark && s.spark.length ? s.spark : [0, s.change_pct || 0];
+  const min = Math.min(...spark);
+  const span = Math.max(0.2, Math.max(...spark) - min);
+  let bars = '';
+  for (let i = 0; i < rows; i++) {
+    const idx = Math.min(spark.length - 1, Math.floor((i / rows) * spark.length));
+    const norm = 0.28 + ((spark[idx] - min) / span) * 0.7;
+    const y = (i + 0.18) * (100 / rows);
+    const h = Math.max(4, (100 / rows) * 0.62);
+    bars += `<rect class="${up ? 'f-up' : 'f-down'}" x="0" y="${y.toFixed(1)}%" width="${(norm * 100).toFixed(1)}%" height="${h.toFixed(1)}%" rx="1" opacity="${(0.32 + norm * 0.48).toFixed(2)}"/>`;
+  }
+  return raw(`<svg class="mx-bars-bg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${bars}</svg>`);
+}
+
+function matrixTile(s, side, mode = 'dense') {
   const up = side === 'bullish';
+  const featured = mode === 'feat';
+  const med = mode === 'med';
   const buShort = s.buildup_label.toUpperCase();
+  const compactBu = buShort.replace('BUILD-UP', 'BU').replace('SHORT COVERING', 'SC').replace('LONG UNWINDING', 'LU');
   return html`
-    <button class="mx-tile is-${up ? 'up' : 'down'}${featured ? ' is-featured' : ''}" data-action="open-stock" data-symbol="${s.symbol}" title="${s.symbol} (${s.name}) · ${s.buildup_label}">
+    <button class="mx-tile is-${up ? 'up' : 'down'}${featured ? ' is-featured' : med ? ' is-med' : ''}" data-action="open-stock" data-symbol="${s.symbol}" title="${s.symbol} (${s.name}) · ${s.buildup_label}">
       <div class="mx-head">
-        <span class="mx-sym">${s.symbol}</span>
+        <span class="mx-sym"><i class="mx-dot is-${up ? 'up' : 'down'}" aria-hidden="true"></i>${s.symbol}</span>
         <span class="mx-chg ${up ? 't-up' : 't-down'}">${pct(s.change_pct)}</span>
       </div>
-      <div class="mx-sub">
-        <span class="mx-name">${s.name}</span>
-        <span class="mx-ltp">₹${num(s.ltp)}</span>
+      ${featured
+        ? html`<div class="mx-sub"><span class="mx-name">${s.name}</span><span class="mx-ltp">₹${num(s.ltp, 0)}</span></div>
+                <div class="mx-feat-row"><span class="mx-badge is-${up ? 'up' : 'down'}">${buShort}</span>${starDots(s.score)}</div>`
+        : med
+          ? html`<div class="mx-sub"><span class="mx-name">${s.name}</span><span class="mx-ltp">₹${num(s.ltp, 0)}</span></div>
+                  <span class="mx-badge is-${up ? 'up' : 'down'}">${buShort}</span>`
+          : html`<div class="mx-sub"><span class="mx-ltp">₹${num(s.ltp, 0)}</span>${starDots(s.score)}</div>`}
+      <div class="mx-profile-wrap">
+        ${orderProfileBars(s, featured ? 16 : med ? 8 : 6)}
+        <div class="mx-spark">${sparkline(s.spark, { width: 100, height: featured ? 36 : 14 })}</div>
       </div>
-      ${featured ? html`<span class="mx-badge is-${up ? 'up' : 'down'}">${buShort}</span>` : ''}
-      <div class="mx-spark">${sparkline(s.spark, { width: 100, height: featured ? 30 : 22 })}</div>
       <div class="mx-foot">
-        ${starDots(s.score)}
-        <span class="mx-oi">${featured ? `OI ${pct(s.oi_change_pct, 1)}` : buShort.replace('BUILD-UP', 'BU').replace('SHORT COVERING', 'SC').replace('LONG UNWINDING', 'LU')}</span>
+        ${featured ? html`<span class="mx-oi">OI ${pct(s.oi_change_pct, 1)}</span>` : med ? starDots(s.score) : html`<span class="mx-name">${s.name}</span>`}
+        <span class="${featured || med ? 'mx-feat-ltp' : 'mx-oi'}">${featured ? `${s.volume_ratio.toFixed(1)}×` : med ? `OI ${pct(s.oi_change_pct, 0)}` : compactBu}</span>
       </div>
     </button>`;
 }
 
-function heroFlowCard(r, side) {
+function priceTrackPos(r) {
+  const lv = r.levels || {};
+  const lo = lv.s2 || lv.s1 || r.ltp * 0.98;
+  const hi = lv.r2 || lv.r1 || r.ltp * 1.02;
+  const span = Math.max(hi - lo, r.ltp * 0.005);
+  return Math.max(8, Math.min(92, Math.round(((r.ltp - lo) / span) * 100)));
+}
+
+function heroFlowCard(r, side, index = 0) {
   const up = side === 'bullish';
   const lv = r.levels || {};
   const zone = lv.zone;
   const plan = lv.plan;
   const buShort = r.buildup_label.toUpperCase();
+  const badgeText = up ? 'BULLISH' : 'BEARISH';
+  const trackPct = priceTrackPos(r);
+  const zoneTxt = zone ? `${num(zone.low, 0)}–${num(zone.high, 0)}` : 'Forming';
+  const rrTxt = plan ? `1:${plan.reward_to_risk.toFixed(1)}` : '—';
   return html`
     <article class="flow-hero-card is-${up ? 'up' : 'down'}" data-action="open-stock" data-symbol="${r.symbol}" tabindex="0">
       <div class="fh-card-top">
         <div class="fh-card-id">
-          <div class="fh-title-line">
+          <div class="fh-id-top">
             <span class="fh-sym">${r.symbol}</span>
-            <span class="fh-pill is-${up ? 'up' : 'down'}">${up ? 'BULL' : 'BEAR'}</span>
+            <p class="fh-company">${r.name} · ${r.sector}</p>
+          </div>
+          <div class="fh-badge-row">
+            <span class="fh-pill is-${up ? 'up' : 'down'}">${badgeText}</span>
             <span class="fh-score-ring is-${up ? 'up' : 'down'}" title="Strength score ${r.score}/100">${r.score}</span>
           </div>
-          <p class="fh-company">${r.name} · ${r.sector}</p>
           <p class="fh-price-line">
             <span class="fh-ltp">₹${num(r.ltp)}</span>
             <span class="${up ? 't-up' : 't-down'}">${pct(r.change_pct)}</span>
           </p>
         </div>
         <div class="fh-card-chart">
-          <div class="fh-chart-meta">
+          <div class="fh-chart-overlay is-${up ? 'up' : 'down'}">
             <span class="fh-bu-tag">${buShort}</span>
             <span class="fh-oi-tag">OI ${pct(r.oi_change_pct, 1)} · ${r.volume_ratio.toFixed(1)}×</span>
           </div>
           ${miniLevelChart(r)}
         </div>
       </div>
-      <dl class="fh-card-levels">
-        <div><dt>${up ? 'S1' : 'R1'}</dt><dd>${num(up ? lv.s1 : lv.r1)}</dd></div>
-        <div><dt>ZONE</dt><dd>${zone ? `${num(zone.low, 0)}–${num(zone.high, 0)}` : 'Forming'}</dd></div>
-        <div><dt>${up ? 'R1' : 'S1'}</dt><dd>${num(up ? lv.r1 : lv.s1)}</dd></div>
-        <div><dt>${up ? 'R2' : 'S2'}</dt><dd>${num(up ? lv.r2 : lv.s2)}</dd></div>
-        <div><dt>R:R</dt><dd class="${up ? 't-up' : 't-down'}">${plan ? `1:${plan.reward_to_risk.toFixed(1)}` : '—'}</dd></div>
-      </dl>
-      <div class="fh-card-bar"><i style="width:${Math.min(100, Math.max(18, r.score))}%"></i></div>
+      ${index === 0
+        ? html`
+          <dl class="fh-card-levels">
+            <div><dt>${up ? 'S1' : 'R1'}</dt><dd>${num(up ? lv.s1 : lv.r1)}</dd></div>
+            <div><dt>ZONE</dt><dd>${zoneTxt}</dd></div>
+            <div><dt>${up ? 'R1' : 'S1'}</dt><dd>${num(up ? lv.r1 : lv.s1)}</dd></div>
+            <div><dt>${up ? 'R2' : 'S2'}</dt><dd>${num(up ? lv.r2 : lv.s2)}</dd></div>
+            <div><dt>RISK</dt><dd class="${up ? 't-up' : 't-down'}">${rrTxt}</dd></div>
+          </dl>
+          <div class="fh-bar-track"><div class="fh-bar-fill"></div><i class="fh-bar-tick" style="left:${trackPct}%"></i></div>`
+        : html`
+          <div class="fh-card-levels-2row">
+            <div class="fh-lv-row"><span><b>ZONE</b> ${zoneTxt}</span><span><b>${up ? 'S1' : 'R1'}</b> ${num(up ? lv.s1 : lv.r1)}</span></div>
+            <div class="fh-lv-row"><span><b>${up ? 'R1' : 'S1'}</b> ${num(up ? lv.r1 : lv.s1)}</span><span><b>${up ? 'R2' : 'S2'}</b> ${num(up ? lv.r2 : lv.s2)}</span><span class="${up ? 't-up' : 't-down'}"><b>R:R</b> ${rrTxt}</span></div>
+          </div>`}
     </article>`;
 }
 
 function mapTab(snap) {
-  const bullAll = pickMatrixStocks(snap, 'bullish', 15);
-  const bearAll = pickMatrixStocks(snap, 'bearish', 15);
-  const bullDense = bullAll.slice(0, 12);
-  const bullFeatured = bullAll.slice(12, 15).length ? bullAll.slice(12, 15) : bullAll.slice(0, 3);
-  const bearDense = bearAll.slice(0, 12);
-  const bearFeatured = bearAll.slice(12, 15).length ? bearAll.slice(12, 15) : bearAll.slice(0, 3);
+  const bullAll = pickMatrixStocks(snap, 'bullish', 19);
+  const bearAll = pickMatrixStocks(snap, 'bearish', 19);
+  const splitHalf = (arr) => ({
+    col1: arr.slice(0, 6),
+    col2: arr.slice(6, 12),
+    col3: arr.slice(12, 16).length ? arr.slice(12, 16) : arr.slice(0, 4),
+    col4: arr.slice(16, 19).length ? arr.slice(16, 19) : arr.slice(0, 3),
+  });
+  const bull = splitHalf(bullAll);
+  const bear = splitHalf(bearAll);
 
   const bullHeroes = (snap.boards.bullish || []).filter((r) => !view.query || r.symbol.toLowerCase().includes(view.query.trim().toLowerCase()) || r.name.toLowerCase().includes(view.query.trim().toLowerCase())).slice(0, 3);
   const bearHeroes = (snap.boards.bearish || []).filter((r) => !view.query || r.symbol.toLowerCase().includes(view.query.trim().toLowerCase()) || r.name.toLowerCase().includes(view.query.trim().toLowerCase())).slice(0, 3);
@@ -207,39 +323,52 @@ function mapTab(snap) {
     <section class="flow-hud-card" aria-labelledby="map-title">
       <header class="flow-hud-head">
         <div class="flow-hud-title">
-          <h2 id="map-title">Institutional flow terminal</h2>
+          <h2 id="map-title">OrderBlock Flow Matrix</h2>
           <span class="hud-stat t-up">▲ BULLISH ${snap.breadth.advancing}</span>
           <span class="hud-stat t-down">▼ BEARISH ${snap.breadth.declining}</span>
           <span class="hud-stat muted">CHOPPY ${snap.breadth.choppy}</span>
           ${view.filter ? html`<button class="chip chip-clear" data-action="clear-filter">${icon('close', { size: 13 })}${view.filter.label}</button>` : ''}
         </div>
-        <p class="card-note">Sector trajectory fan (09:30–15:30 IST), build-up matrix &amp; order-block cards. Click any stock to inspect.</p>
+        <div class="flow-hud-actions">
+          <span class="card-note">Hover trajectories or cards to spotlight · Click to inspect</span>
+          <button class="flow-expand-btn flow-fit-btn${view.autoFit ? ' is-on' : ''}" data-action="toggle-flow-fit" aria-pressed="${view.autoFit}">Auto-fit <span id="flow-fit-badge" class="flow-fit-badge">${view.autoFit ? 'Auto' : '1:1'}</span></button>
+          <button class="btn btn-quiet flow-expand-btn" data-action="toggle-flow-wide">${icon(view.wide ? 'collapse' : 'expand', { size: 14 })}${view.wide ? 'Normal view' : 'Expand full width'}</button>
+        </div>
       </header>
 
-      <div class="flow-hud">
-        <div class="flow-fan-pane" id="flow-map"></div>
+      <div class="flow-hud-scroll" id="flow-hud-viewport">
+        <div class="flow-hud-stage" id="flow-hud-stage">
+          <div class="flow-hud" id="flow-hud">
+          <div class="flow-fan-pane" id="flow-map"></div>
 
-        <div class="flow-matrix-pane" aria-label="Bullish and bearish flow matrix">
-          <div class="flow-matrix-half is-up">
-            <div class="mx-cols-3">${bullDense.map((s) => matrixTile(s, 'bullish', false))}</div>
-            <div class="mx-col-feat">${bullFeatured.map((s) => matrixTile(s, 'bullish', true))}</div>
+          <div class="flow-matrix-pane" aria-label="Bullish and bearish flow matrix">
+            <div class="flow-matrix-half is-up">
+              <div class="mx-col-6">${bull.col1.map((s) => matrixTile(s, 'bullish', 'dense'))}</div>
+              <div class="mx-col-6">${bull.col2.map((s) => matrixTile(s, 'bullish', 'dense'))}</div>
+              <div class="mx-col-4">${bull.col3.map((s) => matrixTile(s, 'bullish', 'med'))}</div>
+              <div class="mx-col-feat">${bull.col4.map((s) => matrixTile(s, 'bullish', 'feat'))}</div>
+            </div>
+
+            <div class="flow-matrix-divider" aria-hidden="true"><span></span></div>
+
+            <div class="flow-matrix-half is-down">
+              <div class="mx-col-6">${bear.col1.map((s) => matrixTile(s, 'bearish', 'dense'))}</div>
+              <div class="mx-col-6">${bear.col2.map((s) => matrixTile(s, 'bearish', 'dense'))}</div>
+              <div class="mx-col-4">${bear.col3.map((s) => matrixTile(s, 'bearish', 'med'))}</div>
+              <div class="mx-col-feat">${bear.col4.map((s) => matrixTile(s, 'bearish', 'feat'))}</div>
+            </div>
           </div>
 
-          <div class="flow-matrix-divider" aria-hidden="true"><span></span></div>
-
-          <div class="flow-matrix-half is-down">
-            <div class="mx-cols-3">${bearDense.map((s) => matrixTile(s, 'bearish', false))}</div>
-            <div class="mx-col-feat">${bearFeatured.map((s) => matrixTile(s, 'bearish', true))}</div>
+          <div class="flow-hero-pane" aria-label="Featured order-block setups">
+            <div class="flow-hero-stack">
+              ${bullHeroes.length ? bullHeroes.map((r, i) => heroFlowCard(r, 'bullish', i)) : html`<p class="hud-empty">No bullish setups cleared the choppy filter yet.</p>`}
+            </div>
+            <div class="flow-hero-divider" aria-hidden="true"></div>
+            <div class="flow-hero-stack">
+              ${bearHeroes.length ? bearHeroes.map((r, i) => heroFlowCard(r, 'bearish', i)) : html`<p class="hud-empty">No bearish setups cleared the choppy filter yet.</p>`}
+            </div>
           </div>
         </div>
-
-        <div class="flow-hero-pane" aria-label="Featured order-block setups">
-          <div class="flow-hero-stack">
-            ${bullHeroes.length ? bullHeroes.map((r) => heroFlowCard(r, 'bullish')) : html`<p class="hud-empty">No bullish setups cleared the choppy filter yet.</p>`}
-          </div>
-          <div class="flow-hero-stack">
-            ${bearHeroes.length ? bearHeroes.map((r) => heroFlowCard(r, 'bearish')) : html`<p class="hud-empty">No bearish setups cleared the choppy filter yet.</p>`}
-          </div>
         </div>
       </div>
     </section>
@@ -333,7 +462,18 @@ export function render(root, route) {
     </div>`);
 
   if (tab === 'market') mountStrip($('#flow-strip'), snap.stocks, snap.sectors, (symbol) => hooks.openStock(symbol));
-  if (tab === 'map') mountFlowMap($('#flow-map'), snap, view.filter, (filter) => { setFilter(filter); render(root, route); }, (symbol) => hooks.openStock(symbol));
+  if (tab === 'map') {
+    const mapHost = $('#flow-map');
+    mountFlowMap(mapHost, snap, view.filter, (filter) => { setFilter(filter); render(root, route); }, (symbol) => hooks.openStock(symbol));
+    const hud = $('#flow-hud');
+    if (hud && mapHost && mapHost._highlightSymbol) {
+      hud.addEventListener('pointerover', (e) => {
+        const card = e.target.closest('.mx-tile[data-symbol], .flow-hero-card[data-symbol]');
+        mapHost._highlightSymbol(card ? card.dataset.symbol : null);
+      });
+      hud.addEventListener('pointerleave', () => mapHost._highlightSymbol(null));
+    }
+  }
 
   const input = $('#flow-query');
   input.addEventListener('input', debounce(() => {
@@ -345,7 +485,20 @@ export function render(root, route) {
     input.focus();
     input.setSelectionRange(caret, caret);
   }
+  $('#app').classList.toggle('is-flow-map', tab === 'map');
+  $('#app').classList.toggle('is-flow-wide', tab === 'map' && view.wide);
+  if (tab === 'map') bindHudResize();
 }
+
+on('toggle-flow-fit', () => {
+  view.autoFit = !view.autoFit;
+  render($('#view'), app.route);
+});
+
+on('toggle-flow-wide', () => {
+  view.wide = !view.wide;
+  render($('#view'), app.route);
+});
 
 on('pick-sector', (el) => {
   const name = el.dataset.sector;
