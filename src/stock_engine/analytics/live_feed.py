@@ -25,7 +25,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-import yfinance as yf
+try:
+    import yfinance as yf
+except ImportError:  # pragma: no cover - fallback when yfinance is omitted
+    yf = None  # type: ignore[assignment]
 
 from stock_engine.analytics.market_engine import (
     BAR_MINUTES,
@@ -67,6 +70,8 @@ def yf_symbol(symbol: str) -> str:
 
 def _download_yfinance_frames() -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Download 3-month daily and 5-day 5-minute bars for the full universe."""
+    if yf is None:
+        return pd.DataFrame(), pd.DataFrame()
     tickers = [yf_symbol(inst.symbol) for inst in UNIVERSE]
     daily_df = yf.download(
         tickers,
