@@ -14,7 +14,10 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import chromadb
+try:
+    import chromadb
+except ImportError:  # pragma: no cover - optional heavy dep omitted in serverless builds
+    chromadb = None  # type: ignore[assignment]
 import numpy as np
 
 logger = logging.getLogger(__name__)
@@ -129,6 +132,8 @@ class ChromaVectorIndex:
         self.collection_name = collection_name
         self.embedder = embedder or DenseEmbedder()
 
+        if chromadb is None:
+            raise RuntimeError("chromadb is not installed in this environment. Install requirements-ml.txt for vector indexing.")
         self.client = chromadb.PersistentClient(path=str(self.persist_dir))
         self.collection = self.client.get_or_create_collection(
             name=self.collection_name,
