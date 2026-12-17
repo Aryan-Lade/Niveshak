@@ -27,13 +27,13 @@ GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 
 
 def is_dev_mode() -> bool:
-    """Dev OTP preview is allowed locally unless explicitly disabled or running on Vercel."""
+    """Instant OTP preview is active by default unless explicitly disabled via AUTH_DEV_MODE=false."""
     explicit = os.getenv("AUTH_DEV_MODE", "").strip().lower()
     if explicit in {"1", "true", "yes"}:
         return True
     if explicit in {"0", "false", "no"}:
         return False
-    return not bool(os.getenv("VERCEL"))
+    return True
 
 
 def provider_capabilities() -> Dict[str, Any]:
@@ -43,8 +43,10 @@ def provider_capabilities() -> Dict[str, Any]:
     smtp_user = os.getenv("SMTP_USER", "").strip()
     smtp_pass = os.getenv("SMTP_PASS", "").strip()
     sms_webhook = os.getenv("SMS_WEBHOOK_URL", "").strip()
+    google_enabled = bool(google_id and google_secret)
     return {
-        "google_enabled": bool(google_id and google_secret),
+        "google_enabled": google_enabled,
+        "instant_google_enabled": not google_enabled and is_dev_mode(),
         "gmail_smtp_enabled": bool(smtp_user and smtp_pass),
         "sms_enabled": bool(sms_webhook),
         "dev_mode": is_dev_mode(),
