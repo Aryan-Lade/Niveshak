@@ -202,6 +202,7 @@ class CopilotOverlayResponse(BaseModel):
 
 class AuthProvidersResponse(BaseModel):
     google_enabled: bool
+    instant_google_enabled: bool = True
     gmail_smtp_enabled: bool
     sms_enabled: bool
     dev_mode: bool
@@ -232,6 +233,7 @@ class OtpRequestResponse(BaseModel):
     delivered: bool
     dev_mode: bool
     dev_otp: Optional[str] = None
+    challenge_token: Optional[str] = None
     expires_in_sec: int
     message: str
 
@@ -241,6 +243,12 @@ class OtpVerifyPayload(BaseModel):
     identifier: str
     code: str
     name: Optional[str] = None
+    challenge_token: Optional[str] = None
+
+
+class GoogleInstantPayload(BaseModel):
+    email: str = Field(..., description="Google email address")
+    name: Optional[str] = Field(None, description="Optional display name")
 
 
 class AuthSessionResponse(BaseModel):
