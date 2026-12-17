@@ -1085,6 +1085,14 @@ dialog::backdrop { background: rgba(6, 8, 22, 0.6); }
   font-size: 0.86rem; color: var(--ink-2);
 }
 .otp-banner strong { color: var(--accent); font-size: 1rem; letter-spacing: 0.08em; }
+.otp-fill-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.google-quick {
+  padding: 12px 14px; border-radius: 10px;
+  background: var(--surface-2); border: 1px solid var(--line);
+}
+.google-quick-title { margin: 0; font-size: 0.9rem; font-weight: 600; color: var(--ink); }
+.auth-setup-details { font-size: 0.78rem; color: var(--ink-3); }
+.auth-setup-details summary { cursor: pointer; }
 .user-auth-row { display: grid; gap: 6px; }
 .user-signout { font-size: 0.78rem; padding-left: 44px; }
 .user-login-cta { border: 1px dashed var(--line); border-radius: 10px; }
