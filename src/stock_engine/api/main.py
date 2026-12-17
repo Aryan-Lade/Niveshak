@@ -34,7 +34,7 @@ from stock_engine.auth.providers import (
     send_email_otp,
     send_mobile_otp,
 )
-from stock_engine.auth.security import create_access_token, decode_access_token
+from stock_engine.auth.security import create_access_token, decode_access_token, hash_otp, verify_otp_hash
 from stock_engine.auth.store import AuthStore, normalize_identifier
 
 load_dotenv()
@@ -50,6 +50,7 @@ from stock_engine.api.schemas import (
     EquitySnapshotItem,
     ExplainRequest,
     ExplainResponse,
+    GoogleInstantPayload,
     HealthResponse,
     KillSwitchRequest,
     NewsItem,
@@ -170,7 +171,7 @@ def get_prometheus_metrics():
         pass
 
     try:
-        ks = KillSwitch()
+        ks = KillSwitch(db_path=DB_PATH)
         ks_tripped = ks.is_tripped()
     except Exception:
         pass
@@ -399,7 +400,12 @@ def run_paper_trading(
 ) -> PaperRunResponse:
     """Trigger the daily quant execution cycle."""
     today_str = (req.as_of if req and req.as_of else datetime.date.today().strftime("%Y-%m-%d"))
-    runner = DailyTradingRunner()
+    ks = KillSwitch(db_path=DB_PATH)
+    runner = DailyTradingRunner(
+        broker=PaperBroker(db_path=DB_PATH),
+        kill_switch=ks,
+        risk_engine=RiskEngine(db_path=DB_PATH, kill_switch=ks),
+    )
 
     # Cold run check
     result = runner.run_daily(as_of=today_str)
@@ -732,6 +738,22 @@ def get_orderblock_watchlist():
 # Free Lifetime Authentication (Google OAuth 2.0 + Gmail / Mobile OTP)
 # ==============================================================================
 
+def _issue_session_token(user: Dict[str, Any]) -> str:
+    """Create a stateless HS256 JWT carrying compact user profile claims."""
+    return create_access_token(
+        {
+            "sub": user["id"],
+            "provider": user["auth_provider"],
+            "name": user["name"],
+            "email": user.get("email"),
+            "mobile": user.get("mobile"),
+            "avatar_url": user.get("avatar_url"),
+            "created_at": user.get("created_at"),
+            "last_login_at": user.get("last_login_at"),
+        }
+    )
+
+
 def _extract_current_user(request: Request) -> Optional[Dict[str, Any]]:
     token: Optional[str] = None
     auth_header = request.headers.get("authorization", "")
@@ -744,7 +766,7 @@ def _extract_current_user(request: Request) -> Optional[Dict[str, Any]]:
     payload = decode_access_token(token)
     if not payload or not payload.get("sub"):
         return None
-    return AuthStore().get_user_by_id(str(payload["sub"]))
+    return AuthStore().ensure_user_from_claims(payload)
 
 
 def _set_session_cookie(response: Response, token: str) -> None:
@@ -808,7 +830,18 @@ def request_auth_otp(req: OtpRequestPayload) -> OtpRequestResponse:
     msg = (
         f"OTP sent to {ident}."
         if delivered
-        else f"Local test mode active: use OTP {dev_otp} (configure SMTP/SMS in .env for real delivery)."
+        else f"Instant verification code ready: {dev_otp} (configure SMTP/SMS anytime for live email/SMS delivery)."
+    )
+    challenge_token = create_access_token(
+        {
+            "typ": "otp",
+            "ch": req.channel,
+            "id": ident,
+            "purpose": purpose,
+            "name": req.name,
+            "otp_hash": hash_otp(code),
+        },
+        expires_in_sec=600,
     )
     return OtpRequestResponse(
         status="sent",
@@ -817,6 +850,7 @@ def request_auth_otp(req: OtpRequestPayload) -> OtpRequestResponse:
         delivered=delivered,
         dev_mode=bool(dev_otp),
         dev_otp=dev_otp,
+        challenge_token=challenge_token,
         expires_in_sec=600,
         message=msg,
     )
@@ -827,16 +861,64 @@ def verify_auth_otp(req: OtpVerifyPayload, response: Response) -> AuthSessionRes
     """Verify the 6-digit OTP and create or sign in the user."""
     try:
         ident = normalize_identifier(req.channel, req.identifier)
-        user = AuthStore().verify_otp_and_login(
-            channel=req.channel,
-            identifier=ident,
-            code=req.code,
-            name=req.name,
-        )
+        store = AuthStore()
+        try:
+            user = store.verify_otp_and_login(
+                channel=req.channel,
+                identifier=ident,
+                code=req.code,
+                name=req.name,
+            )
+        except ValueError as exc:
+            # Stateless fallback when running across multiple serverless instances (e.g. Vercel)
+            if "No active OTP" in str(exc) and req.challenge_token:
+                chal = decode_access_token(req.challenge_token)
+                if (
+                    not chal
+                    or chal.get("typ") != "otp"
+                    or chal.get("ch") != req.channel
+                    or chal.get("id") != ident
+                ):
+                    raise ValueError("This OTP challenge expired or is invalid. Please request a new OTP.") from exc
+                if not verify_otp_hash(req.code.strip(), str(chal.get("otp_hash", ""))):
+                    raise ValueError("Incorrect OTP. Please check and try again.") from exc
+                user = store.upsert_otp_user(
+                    channel=req.channel,
+                    identifier=ident,
+                    name=req.name or chal.get("name"),
+                )
+            else:
+                raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    token = create_access_token({"sub": user["id"], "provider": user["auth_provider"]})
+    token = _issue_session_token(user)
+    _set_session_cookie(response, token)
+    return AuthSessionResponse(access_token=token, user=AuthUser(**user))
+
+
+@app.post("/api/v1/auth/google/instant", response_model=AuthSessionResponse, tags=["Auth"])
+def auth_google_instant(req: GoogleInstantPayload, response: Response) -> AuthSessionResponse:
+    """Instant free Google account sign-in/registration when Cloud Console OAuth keys are not set."""
+    caps = provider_capabilities()
+    if caps["google_enabled"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Google OAuth is enabled; use Sign in with Google redirect instead.",
+        )
+    if not caps["dev_mode"]:
+        raise HTTPException(status_code=503, detail="Instant Google mode is disabled.")
+    try:
+        clean_email = normalize_identifier("email", req.email)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    user = AuthStore().upsert_google_user(
+        google_sub=f"instant_{clean_email}",
+        email=clean_email,
+        name=(req.name or clean_email.split("@")[0]),
+    )
+    token = _issue_session_token(user)
     _set_session_cookie(response, token)
     return AuthSessionResponse(access_token=token, user=AuthUser(**user))
 
@@ -880,7 +962,7 @@ def auth_google_callback(
         logger.warning("Google OAuth callback error: %s", exc)
         return RedirectResponse(url="/niveshak#/auth?auth_error=google_login_failed", status_code=302)
 
-    token = create_access_token({"sub": user["id"], "provider": user["auth_provider"]})
+    token = _issue_session_token(user)
     resp = RedirectResponse(url="/niveshak#/home", status_code=302)
     _set_session_cookie(resp, token)
     return resp
