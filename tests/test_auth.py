@@ -190,3 +190,47 @@ def test_google_oauth_start_and_callback(auth_client, monkeypatch):
     assert me.status_code == 200
     assert me.json()["email"] == "aryan.google@gmail.com"
     assert me.json()["auth_provider"] == "google"
+
+
+def test_instant_google_and_stateless_serverless_otp(auth_client, tmp_path, monkeypatch):
+    # Instant Google sign-in works cleanly when Cloud OAuth credentials are not configured
+    g = auth_client.post(
+        "/api/v1/auth/google/instant",
+        json={"email": "instant.user@gmail.com", "name": "Instant Trader"},
+    )
+    assert g.status_code == 200
+    g_body = g.json()
+    assert g_body["user"]["email"] == "instant.user@gmail.com"
+    assert g_body["user"]["auth_provider"] == "google"
+    token = g_body["access_token"]
+
+    # Simulate hitting a fresh stateless serverless container (empty SQLite /tmp DB)
+    cold_db = tmp_path / "cold_start_auth.db"
+    monkeypatch.setenv("AUTH_DB_PATH", str(cold_db))
+    me = auth_client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert me.status_code == 200
+    assert me.json()["email"] == "instant.user@gmail.com"
+
+    # Simulate OTP request on instance A and verify on cold instance B via signed challenge_token
+    monkeypatch.setenv("AUTH_DB_PATH", str(tmp_path / "instance_a.db"))
+    req = auth_client.post(
+        "/api/v1/auth/otp/request",
+        json={"channel": "email", "identifier": "vercel@gmail.com", "purpose": "register", "name": "Vercel User"},
+    )
+    assert req.status_code == 200
+    req_data = req.json()
+    assert req_data["challenge_token"]
+
+    monkeypatch.setenv("AUTH_DB_PATH", str(tmp_path / "instance_b.db"))
+    ver = auth_client.post(
+        "/api/v1/auth/otp/verify",
+        json={
+            "channel": "email",
+            "identifier": "vercel@gmail.com",
+            "code": req_data["dev_otp"],
+            "challenge_token": req_data["challenge_token"],
+        },
+    )
+    assert ver.status_code == 200
+    assert ver.json()["user"]["email"] == "vercel@gmail.com"
+    assert ver.json()["user"]["name"] == "Vercel User"
