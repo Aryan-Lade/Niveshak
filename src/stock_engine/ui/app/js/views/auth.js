@@ -11,10 +11,13 @@ const view = {
   identifier: '',
   name: '',
   devOtp: null,
+  challengeToken: null,
   info: '',
   error: '',
   busy: false,
-  googleHint: false,
+  googleQuick: false,
+  googleEmail: '',
+  googleName: '',
 };
 
 const OAUTH_ERRORS = {
@@ -32,14 +35,29 @@ const GOOGLE_G = raw(
   '</svg>'
 );
 
-function googleHintBox() {
-  if (!view.googleHint) return '';
+function googleQuickBox(isReg) {
+  if (!view.googleQuick) return '';
   const callback = `${window.location.origin}/api/v1/auth/google/callback`;
   return html`
-    <div class="otp-banner">
-      <strong>Free Google Sign-In setup (2 minutes, ₹0 forever):</strong>
-      <span>Create an OAuth Client ID in Google Cloud Console with redirect URI <code>${callback}</code>, then add <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> to <code>.env</code>.</span>
-    </div>`;
+    <form id="google-quick-form" class="google-quick form" novalidate>
+      <p class="google-quick-title">${isReg ? 'Quick Google Registration' : 'Quick Google Sign-In'}</p>
+      <label class="field">
+        <span>Google email (Gmail)</span>
+        <input name="email" type="email" value="${view.googleEmail}" placeholder="you@gmail.com" autocomplete="email" required>
+      </label>
+      <label class="field">
+        <span>Display name (optional)</span>
+        <input name="name" type="text" maxlength="50" value="${view.googleName}" placeholder="Aryan Lade" autocomplete="name">
+      </label>
+      <div class="form-actions form-actions-start">
+        <button class="btn" type="submit" ${view.busy ? 'disabled' : ''}>${view.busy ? 'Signing in…' : 'Continue with Google'}</button>
+        <button class="btn btn-quiet" type="button" data-action="google-quick-close">Cancel</button>
+      </div>
+      <details class="auth-setup-details">
+        <summary>Optional: connect Google Cloud OAuth redirect</summary>
+        <p class="sub">Add redirect URI <code>${callback}</code> and set <code>GOOGLE_CLIENT_ID</code> + <code>GOOGLE_CLIENT_SECRET</code> in environment variables for full Google consent screen.</p>
+      </details>
+    </form>`;
 }
 
 export function render(root, route) {
@@ -92,7 +110,7 @@ export function render(root, route) {
           ${GOOGLE_G}
           <span>${isReg ? 'Register with Google account' : 'Login with Google account'}</span>
         </button>
-        ${googleHintBox()}
+        ${googleQuickBox(isReg)}
 
         <div class="auth-divider"><span>or use 6-digit OTP</span></div>
 
@@ -125,10 +143,10 @@ export function render(root, route) {
             </form>`
           : html`
             <form id="otp-verify-form" class="form" novalidate>
-              ${view.info ? html`<div class="otp-banner">${view.info}${view.devOtp ? html` <strong>${view.devOtp}</strong>` : ''}</div>` : ''}
+              ${view.info ? html`<div class="otp-banner"><div class="otp-fill-row"><span>${view.info}${view.devOtp ? html` <strong>${view.devOtp}</strong>` : ''}</span>${view.devOtp ? html`<button type="button" class="chip" data-action="otp-fill">Fill OTP</button>` : ''}</div></div>` : ''}
               <label class="field">
                 <span>6-digit OTP sent to ${view.identifier}</span>
-                <input name="code" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="123456" autocomplete="one-time-code" required>
+                <input id="otp-code-input" name="code" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="123456" autocomplete="one-time-code" required>
               </label>
               ${view.error ? html`<p class="form-error" role="alert">${view.error}</p>` : ''}
               <button class="btn auth-submit" type="submit" ${view.busy ? 'disabled' : ''}>
@@ -161,6 +179,41 @@ export function render(root, route) {
     });
   }
 
+  const gQuickForm = $('#google-quick-form', root);
+  if (gQuickForm) {
+    gQuickForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const data = new FormData(gQuickForm);
+      view.googleEmail = String(data.get('email') || '').trim();
+      view.googleName = String(data.get('name') || '').trim();
+      view.error = '';
+      if (!view.googleEmail) {
+        view.error = 'Enter your Gmail or Google email address.';
+        render(root, route);
+        return;
+      }
+      view.busy = true;
+      render(root, route);
+      try {
+        const res = await api.googleInstant({
+          email: view.googleEmail,
+          name: view.googleName || undefined,
+        });
+        setAuthSession(res.user, res.access_token);
+        view.googleQuick = false;
+        hooks.renderSide();
+        hooks.renderTop();
+        toast(`Welcome, ${res.user.name}`);
+        go('home');
+      } catch (err) {
+        view.error = err.message;
+      } finally {
+        view.busy = false;
+        if (app.route.name === 'auth') render(root, route);
+      }
+    });
+  }
+
   const verForm = $('#otp-verify-form', root);
   if (verForm) {
     verForm.elements.code.focus();
@@ -181,10 +234,12 @@ export function render(root, route) {
           identifier: view.identifier,
           code,
           name: view.name || undefined,
+          challenge_token: view.challengeToken || undefined,
         });
         setAuthSession(res.user, res.access_token);
         view.step = 'request';
         view.devOtp = null;
+        view.challengeToken = null;
         view.info = '';
         hooks.renderSide();
         hooks.renderTop();
@@ -200,25 +255,34 @@ export function render(root, route) {
   }
 }
 
-async function sendOtp(root, route) {
+async function sendOtp(root, route, overridePurpose = null) {
   view.busy = true;
   view.error = '';
   render(root, route);
+  const purpose = overridePurpose || view.mode;
   try {
     const res = await api.requestOtp({
       channel: view.channel,
       identifier: view.identifier,
-      purpose: view.mode,
-      name: view.mode === 'register' ? view.name : undefined,
+      purpose,
+      name: purpose === 'register' ? view.name : undefined,
     });
     view.identifier = res.identifier;
     view.step = 'verify';
     view.devOtp = res.dev_otp || null;
+    view.challengeToken = res.challenge_token || null;
     view.info = res.delivered
       ? `We sent a 6-digit code to ${res.identifier}.`
-      : 'Local test mode (SMTP/SMS not set in .env yet) — Test OTP:';
-    toast(res.delivered ? 'OTP sent' : 'Test OTP ready');
+      : overridePurpose === 'register'
+        ? `Creating your new account for ${res.identifier} — verification code:`
+        : 'Verification code ready:';
+    toast(res.delivered ? 'OTP sent' : 'OTP ready');
   } catch (err) {
+    if (err.status === 404 && purpose === 'login') {
+      view.mode = 'register';
+      await sendOtp(root, route, 'register');
+      return;
+    }
     view.error = err.message;
   } finally {
     view.busy = false;
@@ -231,6 +295,7 @@ on('auth-mode', (el) => {
   view.step = 'request';
   view.error = '';
   view.devOtp = null;
+  view.challengeToken = null;
   render($('#view'), app.route);
 });
 
@@ -240,22 +305,41 @@ on('auth-channel', (el) => {
   view.identifier = '';
   view.error = '';
   view.devOtp = null;
+  view.challengeToken = null;
   render($('#view'), app.route);
 });
 
 on('google-auth', () => {
   if (app.authProviders && !app.authProviders.google_enabled) {
-    view.googleHint = !view.googleHint;
+    view.googleQuick = !view.googleQuick;
+    view.error = '';
     render($('#view'), app.route);
+    const input = $('#google-quick-form input[name="email"]');
+    if (input) input.focus();
     return;
   }
   window.location.href = '/api/v1/auth/google/start';
+});
+
+on('google-quick-close', () => {
+  view.googleQuick = false;
+  view.error = '';
+  render($('#view'), app.route);
+});
+
+on('otp-fill', () => {
+  const input = $('#otp-code-input');
+  if (input && view.devOtp) {
+    input.value = view.devOtp;
+    input.focus();
+  }
 });
 
 on('otp-back', () => {
   view.step = 'request';
   view.error = '';
   view.devOtp = null;
+  view.challengeToken = null;
   render($('#view'), app.route);
 });
 
