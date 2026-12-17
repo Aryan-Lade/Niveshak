@@ -230,8 +230,17 @@ class AuthStore:
             conn.execute("UPDATE otp_challenges SET consumed = 1 WHERE id = ?", (row["id"],))
             conn.commit()
 
-            now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
-            col = "email" if channel == "email" else "mobile"
+            return self.upsert_otp_user(
+                channel=channel,
+                identifier=identifier,
+                name=name or (row["name"] or ""),
+            )
+
+    def upsert_otp_user(self, channel: str, identifier: str, name: Optional[str] = None) -> Dict[str, Any]:
+        """Create or update last_login_at for a verified OTP user."""
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        col = "email" if channel == "email" else "mobile"
+        with self._connect() as conn:
             existing = conn.execute(f"SELECT * FROM users WHERE {col} = ?", (identifier,)).fetchone()
             if existing:
                 conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now_iso, existing["id"]))
@@ -240,13 +249,12 @@ class AuthStore:
 
             display_name = (
                 (name or "").strip()
-                or (row["name"] or "").strip()
                 or (identifier.split("@")[0] if channel == "email" else f"Trader {identifier[-4:]}")
             )[:60]
             user_id = f"usr_{uuid.uuid4().hex[:16]}"
             provider = "gmail_otp" if channel == "email" else "mobile_otp"
             conn.execute(
-                f"""
+                """
                 INSERT INTO users (id, name, email, mobile, google_sub, avatar_url, auth_provider, created_at, last_login_at)
                 VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)
                 """,
@@ -262,3 +270,41 @@ class AuthStore:
             )
             conn.commit()
             return self.get_user_by_id(user_id)  # type: ignore[return-value]
+
+    def ensure_user_from_claims(self, claims: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Hydrate or reconstruct an authenticated user across stateless serverless containers."""
+        sub = str(claims.get("sub") or "").strip()
+        if not sub:
+            return None
+        existing = self.get_user_by_id(sub)
+        if existing:
+            return existing
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        email = claims.get("email")
+        mobile = claims.get("mobile")
+        name = str(claims.get("name") or (str(email).split("@")[0] if email else "Niveshak Trader"))[:60]
+        provider = str(claims.get("provider") or claims.get("auth_provider") or "gmail_otp")
+        created_at = str(claims.get("created_at") or now_iso)
+        last_login_at = str(claims.get("last_login_at") or now_iso)
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO users (id, name, email, mobile, google_sub, avatar_url, auth_provider, created_at, last_login_at)
+                    VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)
+                    """,
+                    (sub, name, email, mobile, claims.get("avatar_url"), provider, created_at, last_login_at),
+                )
+                conn.commit()
+            return self.get_user_by_id(sub)
+        except Exception:
+            return {
+                "id": sub,
+                "name": name,
+                "email": email,
+                "mobile": mobile,
+                "avatar_url": claims.get("avatar_url"),
+                "auth_provider": provider,
+                "created_at": created_at,
+                "last_login_at": last_login_at,
+            }
