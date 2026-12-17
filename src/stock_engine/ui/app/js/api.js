@@ -45,6 +45,7 @@ export const api = {
   authProviders: () => get('/api/v1/auth/providers'),
   requestOtp: (payload) => post('/api/v1/auth/otp/request', payload),
   verifyOtp: (payload) => post('/api/v1/auth/otp/verify', payload),
+  googleInstant: (payload) => post('/api/v1/auth/google/instant', payload),
   me: () => get('/api/v1/auth/me'),
   logout: () => post('/api/v1/auth/logout', {}),
 };
